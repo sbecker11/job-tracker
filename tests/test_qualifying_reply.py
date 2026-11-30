@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from job_tracker.pipeline.models import UnmatchedMessage
 from job_tracker.pipeline.llm_apply import _safe_filename
+from job_tracker.pipeline.models import JobLead, UnmatchedMessage
 from job_tracker.pipeline.qualifying_reply import (
     COMPANY_TBD_PLACEHOLDER,
     detect_pitch_gaps,
@@ -15,8 +15,14 @@ from job_tracker.pipeline.qualifying_reply import (
     extract_role_heuristic,
     extract_soft_theme_role,
     promote_heuristic_unmatched,
+    relabel_endclient_tbd_via_leads,
 )
-from job_tracker.pipeline.store import connect, list_unmatched_messages, record_unmatched_message
+from job_tracker.pipeline.store import (
+    connect,
+    list_unmatched_messages,
+    record_unmatched_message,
+    upsert_lead,
+)
 
 MADHVENDRA = """
 Exciting opportunity in software and data engineering
@@ -296,8 +302,29 @@ def test_extract_soft_theme_skips_when_end_client_named():
     )
 
 
-def test_extract_soft_theme_skips_vague_subject():
-    assert extract_soft_theme_role(PAWAN, subject="Exploring new opportunities together") is None
+def test_extract_soft_theme_greeting_falls_back_to_role_tbd():
+    body = (
+        "Happy Thursday!\n\n        Karley Monell\n        Reply\n"
+        "https://www.linkedin.com/messaging/thread/2-abc/\n\n"
+        "Would you be open to a quick chat about a role?\n"
+    )
+    role = extract_soft_theme_role(body, subject="Happy Thursday!")
+    assert role is not None
+    assert role.company == COMPANY_TBD_PLACEHOLDER
+    assert role.title == "Role TBD for Karley"
+
+
+def test_extract_soft_theme_substantive_subject_without_role_noun():
+    body = (
+        "Snowflake Cortex Contract - Remote\n\n        Charlie Wahler\n        Reply\n"
+        "https://www.linkedin.com/messaging/thread/2-abc/\n\n"
+        "I have a Snowflake Cortex contract — interested?\n"
+    )
+    role = extract_soft_theme_role(body, subject="Snowflake Cortex Contract - Remote")
+    assert role is not None
+    assert role.company == COMPANY_TBD_PLACEHOLDER
+    assert "Snowflake Cortex Contract" in role.title
+    assert role.title.endswith("for Charlie")
 
 
 def test_extract_soft_theme_skips_message_replied_subject():
@@ -312,6 +339,61 @@ def test_extract_soft_theme_skips_message_replied_subject():
         )
         is None
     )
+
+
+def test_relabel_endclient_tbd_via_leads(tmp_path: Path):
+    conn = connect(tmp_path / "leads.db")
+    packages = tmp_path / "packages"
+    upsert_lead(
+        conn,
+        JobLead(
+            company="End-client TBD via Brianna Griffin",
+            title="Role TBD",
+            source_message_id="m1",
+            source_label="linkedin_message",
+            status="new",
+        ),
+    )
+    upsert_lead(
+        conn,
+        JobLead(
+            company="End-client TBD via Gabriella Fonseca",
+            title="Senior Software Engineer",
+            source_message_id="m2",
+            source_label="linkedin_message",
+            status="new",
+        ),
+    )
+    upsert_lead(
+        conn,
+        JobLead(
+            company="End-client TBD via Skip Me",
+            title="Role TBD",
+            source_message_id="m3",
+            source_label="linkedin_message",
+            status="skipped",
+        ),
+    )
+    keys = relabel_endclient_tbd_via_leads(conn, output_root=packages)
+    assert len(keys) == 2
+    rows = {
+        r["normalized_key"]: r
+        for r in conn.execute("SELECT normalized_key, company, title FROM job_leads")
+    }
+    brianna_key = next(k for k in keys if "brianna" in k)
+    gabi_key = next(k for k in keys if "gabriella" in k)
+    assert rows[brianna_key]["company"] == COMPANY_TBD_PLACEHOLDER
+    assert rows[brianna_key]["title"] == "Role TBD for Brianna"
+    assert rows[gabi_key]["company"] == COMPANY_TBD_PLACEHOLDER
+    assert rows[gabi_key]["title"] == "Senior Software Engineer for Gabriella"
+    skip_key = next(k for k in rows if "skip" in k)
+    assert rows[skip_key]["company"].startswith("End-client TBD")
+    assert (
+        packages
+        / _safe_filename(COMPANY_TBD_PLACEHOLDER)
+        / _safe_filename("Role TBD for Brianna")
+    ).is_dir()
+    conn.close()
 
 
 def test_promote_soft_theme_unmatched_creates_company_tbd_folder(tmp_path: Path):

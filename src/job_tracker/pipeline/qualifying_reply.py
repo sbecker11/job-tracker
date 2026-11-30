@@ -283,7 +283,9 @@ def _title_with_recruiter(theme: str, recruiter_name: str) -> str:
     """``Data Infrastructure … for Pawan`` when a first name is known."""
     theme = (theme or "").strip()
     first = (recruiter_name or "").strip().split()[0] if recruiter_name else ""
-    if not theme or not first:
+    if not theme:
+        return ""
+    if not first:
         return theme
     suffix = f" for {first}"
     if theme.lower().endswith(suffix.lower()):
@@ -292,24 +294,54 @@ def _title_with_recruiter(theme: str, recruiter_name: str) -> str:
     return combined if len(combined) <= 120 else theme
 
 
-def extract_soft_theme_role(text: str, *, subject: str = "") -> ExtractedRole | None:
-    """Soft pitch: clear role theme in the subject, no recoverable end client.
+_GREETING_SUBJECT_RE = re.compile(
+    r"(?i)^(hi|hello|hey)\b|^happy\s+\w+|^re:?$|pleasure to connect|"
+    r"^good\s+(morning|afternoon|evening)\b|^just\s+checking\b"
+)
+_ENDCLIENT_TBD_VIA_RE = re.compile(r"(?i)^end[\s\-]?client\s+tbd\s+via\s+(.+)$")
 
-    Returns a stub role with company exactly ``company_TBD`` and a title
-    built from the subject theme (plus `` for <FirstName>`` when the
-    recruiter is named). Structured Position:/agency pitches still go
-    through ``extract_role_heuristic`` instead.
+
+def _soft_stub_title(subject: str, recruiter_name: str) -> str:
+    """Best-effort title for a company-less pitch.
+
+    Prefer a role-theme subject segment, else a substantive non-greeting
+    subject, else ``Role TBD`` — always with `` for <FirstName>`` when known
+    so multiple stubs under ``company_TBD`` don't collide on one folder.
     """
-    if extract_role_heuristic(text, subject=subject) is not None:
-        return None
+    if _MESSAGE_REPLIED_SUBJECT_RE.match(subject or ""):
+        return ""
     theme = _theme_title_from_subject(subject)
-    if not theme:
+    if theme:
+        return _title_with_recruiter(theme, recruiter_name)
+    cleaned = re.sub(r"(?i)^\s*(?:re|fwd?)\s*:\s*", "", subject or "").strip()
+    cleaned = _clean_subject_segment(cleaned)
+    if (
+        cleaned
+        and len(cleaned) >= 8
+        and len(cleaned) <= 120
+        and not _GREETING_SUBJECT_RE.search(cleaned)
+    ):
+        return _title_with_recruiter(cleaned, recruiter_name)
+    return _title_with_recruiter("Role TBD", recruiter_name) or "Role TBD"
+
+
+def extract_soft_theme_role(text: str, *, subject: str = "") -> ExtractedRole | None:
+    """Soft pitch with no recoverable end client → ``company_TBD`` stub.
+
+    Title comes from the subject theme when present, else a substantive
+    subject line, else ``Role TBD for <FirstName>``. LinkedIn
+    ``Message replied:`` notifications are never promoted. Structured
+    Position:/agency pitches still go through ``extract_role_heuristic``.
+    """
+    if _MESSAGE_REPLIED_SUBJECT_RE.match(subject or ""):
+        return None
+    if extract_role_heuristic(text, subject=subject) is not None:
         return None
     gaps = detect_pitch_gaps(text or "", subject=subject)
     if not gaps.needs_end_client:
         return None
     name = extract_linkedin_sender_name(text or "")
-    title = _title_with_recruiter(theme, name)
+    title = _soft_stub_title(subject, name)
     if not title or len(title) < 4:
         return None
     snippet = _strip_linkedin_footer((text or "").replace("\r\n", "\n").replace("\r", "\n"))
@@ -320,6 +352,77 @@ def extract_soft_theme_role(text: str, *, subject: str = "") -> ExtractedRole | 
         confidence=0.55,
         snippet=snippet[:8000],
     )
+
+
+def relabel_endclient_tbd_via_leads(
+    conn: sqlite3.Connection,
+    *,
+    output_root=None,
+    terminal_statuses: frozenset[str] | None = None,
+) -> list[str]:
+    """Relabel active ``End-client TBD via <name>`` leads to ``company_TBD``.
+
+    Keeps ``normalized_key`` (historical CRM identity) but sets display
+    ``company`` to the exact placeholder and uniquifies bare ``Role TBD``
+    titles with the recruiter first name so package folders don't collide.
+    Returns the relabeled job keys.
+    """
+    closed = terminal_statuses or frozenset(
+        {"skipped", "rejected", "unavailable", "hired", "accepted", "started"}
+    )
+    rows = conn.execute(
+        "SELECT normalized_key, company, title, status FROM job_leads "
+        "WHERE ifnull(deleted_at, '') = ''"
+    ).fetchall()
+    relabeled: list[str] = []
+    for row in rows:
+        if (row["status"] or "") in closed:
+            continue
+        company = row["company"] or ""
+        m = _ENDCLIENT_TBD_VIA_RE.match(company.strip())
+        if not m:
+            continue
+        recruiter = m.group(1).strip()
+        title = (row["title"] or "").strip() or "Role TBD"
+        if title.lower() in {"role tbd", "opportunity (details pending)"}:
+            title = _title_with_recruiter("Role TBD", recruiter) or "Role TBD"
+        elif recruiter and recruiter.split()[0].lower() not in title.lower():
+            # Keep a real role title; append recruiter only when missing.
+            titled = _title_with_recruiter(title, recruiter)
+            if titled:
+                title = titled
+        conn.execute(
+            "UPDATE job_leads SET company = ?, title = ? WHERE normalized_key = ?",
+            (COMPANY_TBD_PLACEHOLDER, title, row["normalized_key"]),
+        )
+        try:
+            store.append_lead_note(
+                conn,
+                row["normalized_key"],
+                f"company unconfirmed (relabeled from {company!r} → company_TBD)",
+            )
+        except ValueError:
+            pass
+        _ensure_stub_package_folder(
+            company=COMPANY_TBD_PLACEHOLDER,
+            title=title,
+            output_root=output_root,
+        )
+        relabeled.append(row["normalized_key"])
+    if relabeled:
+        conn.commit()
+    return relabeled
+
+
+def backfill_company_tbd_stubs(
+    conn: sqlite3.Connection,
+    *,
+    output_root=None,
+) -> dict[str, list[str]]:
+    """Promote open company-less unmatched + relabel active End-client TBD via leads."""
+    promoted = promote_heuristic_unmatched(conn, output_root=output_root)
+    relabeled = relabel_endclient_tbd_via_leads(conn, output_root=output_root)
+    return {"promoted": promoted, "relabeled": relabeled}
 
 
 def extract_role_heuristic(text: str, *, subject: str = "") -> ExtractedRole | None:
