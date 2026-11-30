@@ -1,5 +1,5 @@
 import { useState, type FormEvent, type MouseEvent } from 'react'
-import { revealFolderUrl } from '../lib/links'
+import { leadAnchorHref, revealFolderUrl } from '../lib/links'
 import { HistoryLink } from './HistoryLink'
 
 export type FindMailHit = {
@@ -87,12 +87,28 @@ function HitList({
               revealFolderUrl(hit.company_folder_path)
             const companyHref = revealFolderUrl(hit.company_folder_path)
             const pathLabel = packagePathLabel(hit)
+            // Same pattern as DuplicateBadge: real `#lead-…` href for
+            // inspect/right-click, onClick switches filters + scroll/highlight
+            // because the row only exists once the right chip is showing.
+            const cardHref = hit.job_key
+              ? leadAnchorHref(hit.job_key)
+              : hit.lead_href || ''
             const openLead = (e: MouseEvent<HTMLAnchorElement>) => {
               if (!hit.job_key || !onOpenLead) return
               e.preventDefault()
               onOpenLead(hit.job_key)
             }
             const subjectFallback = hit.subject || '(no subject)'
+            const jumpLink = hit.job_key && cardHref ? (
+              <a
+                className="find-mail-jump"
+                href={cardHref}
+                onClick={openLead}
+                title="Scroll to and highlight this lead on Pending Actions"
+              >
+                View card{statusNote}
+              </a>
+            ) : null
             return (
               <li key={`${hit.source}-${hit.job_key || hit.subject}-${hit.date}-${i}`}>
                 <div className="find-mail-hit-head">
@@ -131,15 +147,23 @@ function HitList({
                   )}
                   {hit.folder ? <span className="find-mail-folder">{hit.folder}</span> : null}
                 </div>
-                {pathLabel ? (
+                {pathLabel || jumpLink ? (
                   <p className="find-mail-path">
-                    {roleHref ? (
-                      <a href={roleHref} title="Open this role's folder in Finder">
-                        {pathLabel}
-                      </a>
-                    ) : (
-                      pathLabel
-                    )}
+                    {pathLabel ? (
+                      roleHref ? (
+                        <a href={roleHref} title="Open this role's folder in Finder">
+                          {pathLabel}
+                        </a>
+                      ) : (
+                        pathLabel
+                      )
+                    ) : null}
+                    {pathLabel && jumpLink ? (
+                      <span className="find-mail-path-sep" aria-hidden="true">
+                        {' · '}
+                      </span>
+                    ) : null}
+                    {jumpLink}
                   </p>
                 ) : null}
                 <div className="find-mail-meta">
@@ -158,18 +182,18 @@ function HitList({
                       Open folder
                     </a>
                   ) : null}
-                  {hit.company && hit.title ? (
-                    <HistoryLink company={hit.company} title={hit.title} className="btn link" />
-                  ) : null}
-                  {hit.job_key && hit.lead_href ? (
+                  {jumpLink ? (
                     <a
                       className="btn link"
-                      href={hit.lead_href}
+                      href={cardHref}
                       onClick={openLead}
-                      title="Jump to this lead in the list below"
+                      title="Scroll to and highlight this lead on Pending Actions"
                     >
-                      Open lead{statusNote}
+                      View card{statusNote}
                     </a>
+                  ) : null}
+                  {hit.company && hit.title ? (
+                    <HistoryLink company={hit.company} title={hit.title} className="btn link" />
                   ) : null}
                   {hit.hostinger_url ? (
                     <a className="btn link" href={hit.hostinger_url} target="_blank" rel="noreferrer">
