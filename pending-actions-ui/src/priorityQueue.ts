@@ -120,6 +120,10 @@ export interface ContactPriorityItem {
   todayTier?: number
   todayLabel?: string
   todayRank?: number
+  newMessage?: boolean
+  lastInboundAt?: string
+  firstSeenAt?: string
+  detectedAt?: string
   staleActive?: boolean
   reopened?: boolean
   declineGreeting?: string
@@ -315,6 +319,10 @@ function todayFields(
   | 'todayTier'
   | 'todayLabel'
   | 'todayRank'
+  | 'newMessage'
+  | 'lastInboundAt'
+  | 'firstSeenAt'
+  | 'detectedAt'
   | 'declineGreeting'
   | 'followupDraft'
   | 'hasRecruiter'
@@ -334,6 +342,10 @@ function todayFields(
     todayTier: src.todayTier,
     todayLabel: src.todayLabel,
     todayRank: src.todayRank,
+    newMessage: src.newMessage,
+    lastInboundAt: src.lastInboundAt,
+    firstSeenAt: src.firstSeenAt,
+    detectedAt: src.detectedAt,
     declineGreeting: src.declineGreeting,
     followupDraft: src.followupDraft,
     hasRecruiter: src.hasRecruiter,

@@ -1070,6 +1070,110 @@ def test_today_order_puts_direct_recruiter_outreach_first_within_its_tier():
     assert order == ["direct", "overdue", "direct-wait"]
 
 
+def test_today_order_boosts_fresh_inbound_above_interviewing():
+    """CARD-18: new inbox/LinkedIn mail outranks every other tier for N hours."""
+    from datetime import datetime, timedelta, timezone
+
+    from job_tracker.pipeline.pending_workflow import TIER_NEW, annotate_today_order
+
+    now = datetime(2026, 11, 30, 20, 0, tzinfo=timezone.utc)
+    clarify = [
+        {
+            "normalizedKey": "fresh-mail",
+            "replyDue": True,
+            "unansweredDays": 0,
+            "lastInboundAt": (now - timedelta(hours=1)).isoformat(),
+        }
+    ]
+    wait = [
+        {
+            "normalizedKey": "interview",
+            "followUpDue": False,
+            "waitingDays": 2,
+            "status": "interviewing",
+            "firstSeenAt": (now - timedelta(days=20)).isoformat(),
+            "lastInboundAt": (now - timedelta(days=5)).isoformat(),
+        }
+    ]
+    annotate_today_order(
+        clarify=clarify,
+        send_resume=[],
+        wait_schedule=wait,
+        decide_apply={},
+        now=now,
+        fresh_hours=24,
+    )
+    order = [i["normalizedKey"] for i in sorted([*clarify, *wait], key=lambda i: i["todayRank"])]
+    assert order == ["fresh-mail", "interview"]
+    assert clarify[0]["todayTier"] == TIER_NEW
+    assert clarify[0]["newMessage"] is True
+    assert clarify[0]["todayLabel"] == "New message — just in"
+    assert wait[0].get("newMessage") is not True
+
+
+def test_today_order_fresh_boost_expires_after_window():
+    from datetime import datetime, timedelta, timezone
+
+    from job_tracker.pipeline.pending_workflow import TIER_NEW, TIER_REPLY, annotate_today_order
+
+    now = datetime(2026, 11, 30, 20, 0, tzinfo=timezone.utc)
+    clarify = [
+        {
+            "normalizedKey": "stale-mail",
+            "replyDue": True,
+            "unansweredDays": 1,
+            "lastInboundAt": (now - timedelta(hours=25)).isoformat(),
+        }
+    ]
+    annotate_today_order(
+        clarify=clarify,
+        send_resume=[],
+        wait_schedule=[],
+        decide_apply={},
+        now=now,
+        fresh_hours=24,
+    )
+    assert clarify[0]["todayTier"] == TIER_REPLY
+    assert clarify[0].get("newMessage") is not True
+    assert clarify[0]["todayTier"] != TIER_NEW
+
+
+def test_today_order_fresh_unmatched_uses_detected_at():
+    from datetime import datetime, timedelta, timezone
+
+    from job_tracker.pipeline.pending_workflow import TIER_NEW, annotate_today_order
+
+    now = datetime(2026, 11, 30, 20, 0, tzinfo=timezone.utc)
+    clarify = [
+        {
+            "kind": "unmatched",
+            "replyDue": True,
+            "unansweredDays": 0,
+            "detectedAt": (now - timedelta(minutes=20)).isoformat(),
+        }
+    ]
+    decide = {
+        "readyToApply": [
+            {
+                "normalizedKey": "old-ready",
+                "matchPct": 99,
+                "ageDays": 2,
+                "firstSeenAt": (now - timedelta(days=2)).isoformat(),
+            }
+        ]
+    }
+    annotate_today_order(
+        clarify=clarify,
+        send_resume=[],
+        wait_schedule=[],
+        decide_apply=decide,
+        now=now,
+        fresh_hours=24,
+    )
+    assert clarify[0]["todayTier"] == TIER_NEW
+    assert clarify[0]["todayRank"] < decide["readyToApply"][0]["todayRank"]
+
+
 def test_call_logged_lead_channel_is_sms_not_email():
     from job_tracker.pipeline.pending_workflow import _channel_from_addresses
 

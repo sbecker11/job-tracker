@@ -419,3 +419,6 @@ thresholds:
   # Days since awaiting_response_since before Contact priority prompts a
   # re-initiate / status-check-in (Wait stage → follow-up due).
   wait_followup_days: 7
+  # Hours after first_seen / last human inbound that a Pending Actions card
+  # keeps top-of-list priority (Sort = Task priority → tier "New message").
+  new_message_priority_hours: 24
