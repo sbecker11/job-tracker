@@ -487,6 +487,9 @@ thresholds:
   # Days since awaiting_response_since before Contact priority prompts a
   # re-initiate / status-check-in (Wait stage → follow-up due).
   wait_followup_days: 7
+  # Hours after first_seen / last human inbound that a Pending Actions card
+  # keeps top-of-list priority (tier "New message — just in", CARD-21).
+  new_message_priority_hours: 24
 
 # Leads listed last within their group on Pending Actions (REQUIREMENTS CARD-7;
 # Shawn, 2026-12-07: data engineering leads). Ordering only: nothing is

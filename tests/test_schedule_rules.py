@@ -78,6 +78,46 @@ def test_sys3_fast_tick_skips_when_lock_busy(fast_cycle, monkeypatch, tmp_path: 
     assert rc == db_lock.LOCK_BUSY_EXIT_CODE
 
 
+def test_card18_new_inbound_reloads_pending_actions_ui(fast_cycle, monkeypatch, tmp_path: Path):
+    """After render, new inbound alerts must reload Chrome so tier-0 cards show."""
+    import sqlite3
+
+    db = tmp_path / "leads.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        CREATE TABLE job_conversations (
+          id INTEGER PRIMARY KEY, job_key TEXT, direction TEXT,
+          summary TEXT, occurred_at TEXT, message_id TEXT
+        );
+        CREATE TABLE job_leads (normalized_key TEXT PRIMARY KEY, company TEXT, title TEXT);
+        CREATE TABLE unmatched_messages (
+          message_id TEXT, from_address TEXT, subject TEXT,
+          resolved_at TEXT, dismissed_at TEXT, superseded_by TEXT
+        );
+        INSERT INTO job_conversations (id, job_key, direction, summary, occurred_at, message_id)
+        VALUES (1, 'acme_swe', 'inbound', 'Got a minute?', '2026-11-30T12:00:00+00:00', 'm1');
+        INSERT INTO job_leads VALUES ('acme_swe', 'Acme', 'SWE');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    opened: list[bool] = []
+    monkeypatch.setattr(fast_cycle.db_lock, "acquire", lambda path, wait_seconds=0.0: object())
+    monkeypatch.setattr(fast_cycle.db_lock, "release", lambda fh: None)
+    monkeypatch.setattr(fast_cycle, "run_steps", lambda **kw: [])
+    monkeypatch.setattr(fast_cycle, "take_snapshot", lambda path: fast_cycle.Snapshot(0, frozenset(), frozenset()))
+    monkeypatch.setattr(fast_cycle, "notify_macos", lambda title, body: None)
+    monkeypatch.setattr(fast_cycle, "open_ui", lambda: opened.append(True))
+    monkeypatch.setattr(fast_cycle, "save_state", lambda path, data: None)
+    monkeypatch.setattr(fast_cycle, "load_state", lambda path: {})
+
+    rc = fast_cycle.main(["--db", str(db), "--lock", str(tmp_path / "x.lock"), "--state", str(tmp_path / "s.json")])
+    assert rc == 0
+    assert opened == [True]
+
+
 def test_sys3_only_top_level_entry_points_take_the_lock():
     """Scripts run under a lock holder must not take the lock again (it isn't
     re-entrant), so only the entry points that own a whole run may import it."""

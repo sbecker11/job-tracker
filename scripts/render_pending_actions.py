@@ -670,6 +670,8 @@ def render(conn, *, output_root: Path, now: datetime, automation_state_dir: Path
                 # Shown text: LinkedIn's footer and padding removed (CARD-20).
                 "body": shown,
                 "ageDays": _age_days(r["detected_at"], now),
+                # ISO timestamp for Pending Actions tier-0 "New message" boost.
+                "detectedAt": r["detected_at"] or "",
                 "recruiterName": draft.recruiter_name,
                 "threadUrl": draft.thread_url,
                 "draftReply": draft.body,
@@ -833,6 +835,8 @@ def _build_linkedin_reply_queue(
                 "ageDays": m.get("ageDays") or 0,
                 "messageId": m.get("messageId") or "",
                 "fromAddress": m.get("fromAddress") or "",
+                "detectedAt": m.get("detectedAt") or "",
+                "lastInboundAt": m.get("detectedAt") or "",
             }
         )
 
@@ -892,6 +896,8 @@ def _build_linkedin_reply_queue(
                 "ageDays": age,
                 "messageId": inbound["message_id"] or "",
                 "normalizedKey": r["normalized_key"],
+                "firstSeenAt": r["first_seen"] or "",
+                "lastInboundAt": inbound["occurred_at"] or "",
             }
         )
 
