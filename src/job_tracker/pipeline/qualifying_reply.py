@@ -301,18 +301,26 @@ _GREETING_SUBJECT_RE = re.compile(
 _ENDCLIENT_TBD_VIA_RE = re.compile(r"(?i)^end[\s\-]?client\s+tbd\s+via\s+(.+)$")
 
 
-def _soft_stub_title(subject: str, recruiter_name: str) -> str:
-    """Best-effort title for a company-less pitch.
+def _soft_stub_title(
+    subject: str,
+    recruiter_name: str,
+    *,
+    allow_role_tbd_fallback: bool = False,
+) -> str:
+    """Best-effort title for a company-less LinkedIn pitch.
 
-    Prefer a role-theme subject segment, else a substantive non-greeting
-    subject, else ``Role TBD`` — always with `` for <FirstName>`` when known
-    so multiple stubs under ``company_TBD`` don't collide on one folder.
+    Scan path (no fallback): only a clear role-theme subject segment.
+    Parked unmatched (``allow_role_tbd_fallback``): also accept a substantive
+    non-greeting subject, else ``Role TBD`` — so thin ``Re:`` / fluff
+    subjects do not invent scan-time stubs ahead of LLM matching.
     """
     if _MESSAGE_REPLIED_SUBJECT_RE.match(subject or ""):
         return ""
     theme = _theme_title_from_subject(subject)
     if theme:
         return _title_with_recruiter(theme, recruiter_name)
+    if not allow_role_tbd_fallback:
+        return ""
     cleaned = re.sub(r"(?i)^\s*(?:re|fwd?)\s*:\s*", "", subject or "").strip()
     cleaned = _clean_subject_segment(cleaned)
     if (
@@ -325,15 +333,36 @@ def _soft_stub_title(subject: str, recruiter_name: str) -> str:
     return _title_with_recruiter("Role TBD", recruiter_name) or "Role TBD"
 
 
-def extract_soft_theme_role(text: str, *, subject: str = "") -> ExtractedRole | None:
-    """Soft pitch with no recoverable end client → ``company_TBD`` stub.
+def _looks_like_linkedin_pitch(text: str, from_address: str = "") -> bool:
+    """True for LinkedIn InMail / hit-reply traffic (not ordinary email)."""
+    addr = (from_address or "").strip().lower()
+    if "linkedin.com" in addr or addr.endswith("@linkedin.com"):
+        return True
+    blob = (text or "").lower()
+    return "linkedin.com/messaging/thread/" in blob or "linkedin.com/comm/messaging/thread/" in blob
 
-    Title comes from the subject theme when present, else a substantive
-    subject line, else ``Role TBD for <FirstName>``. LinkedIn
-    ``Message replied:`` notifications are never promoted. Structured
-    Position:/agency pitches still go through ``extract_role_heuristic``.
+
+def extract_soft_theme_role(
+    text: str,
+    *,
+    subject: str = "",
+    from_address: str = "",
+    allow_role_tbd_fallback: bool = False,
+) -> ExtractedRole | None:
+    """Soft LinkedIn pitch with no recoverable end client → ``company_TBD`` stub.
+
+    Only LinkedIn-shaped pitches (hit-reply / messaging thread URL). Title
+    comes from the subject theme when present, else a substantive subject
+    line. ``Role TBD for <FirstName>`` is only used when
+    ``allow_role_tbd_fallback`` is true (parked unmatched backfill) — the
+    scan path keeps thin messages unmatched for LLM / human review.
+    LinkedIn ``Message replied:`` notifications are never promoted.
+    Structured Position:/agency pitches still go through
+    ``extract_role_heuristic``. Ordinary email stays unmatched.
     """
     if _MESSAGE_REPLIED_SUBJECT_RE.match(subject or ""):
+        return None
+    if not _looks_like_linkedin_pitch(text, from_address):
         return None
     if extract_role_heuristic(text, subject=subject) is not None:
         return None
@@ -341,7 +370,9 @@ def extract_soft_theme_role(text: str, *, subject: str = "") -> ExtractedRole | 
     if not gaps.needs_end_client:
         return None
     name = extract_linkedin_sender_name(text or "")
-    title = _soft_stub_title(subject, name)
+    title = _soft_stub_title(
+        subject, name, allow_role_tbd_fallback=allow_role_tbd_fallback
+    )
     if not title or len(title) < 4:
         return None
     snippet = _strip_linkedin_footer((text or "").replace("\r\n", "\n").replace("\r", "\n"))
@@ -820,7 +851,10 @@ def promote_heuristic_unmatched(
         body = row["body_text"] or ""
         subject = row["subject"] or ""
         role = extract_role_heuristic(body, subject=subject) or extract_soft_theme_role(
-            body, subject=subject
+            body,
+            subject=subject,
+            from_address=row["from_address"] or "",
+            allow_role_tbd_fallback=True,
         )
         if role is None:
             continue

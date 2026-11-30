@@ -269,7 +269,7 @@ def match_message_to_job(
     body = message.combined_text or ""
     subject = message.subject or ""
     heuristic = extract_role_heuristic(body, subject=subject) or extract_soft_theme_role(
-        body, subject=subject
+        body, subject=subject, from_address=message.from_address or ""
     )
     if heuristic is not None:
         outcome = outcome_from_role(conn, heuristic, source="heuristic")

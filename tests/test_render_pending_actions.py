@@ -506,6 +506,7 @@ def test_linkedin_reply_ids_stamp_matching_leads_and_unmatched(tmp_path: Path):
             direction="inbound",
             from_address="inmail-hit-reply@linkedin.com",
             to_address="me@example.com",
+            # Soft-promotes to company_TBD on render (substantive subject).
             subject="Remote opportunity — Full Stack",
             body_text=(
                 "Hi Shawn,\n\nI'm Sam Recruiter.\n"
@@ -542,17 +543,20 @@ def test_linkedin_reply_ids_stamp_matching_leads_and_unmatched(tmp_path: Path):
     assert stamped, "lead should appear in a funnel section"
     assert stamped[0]["linkedinReplyId"] in lead_ids
 
-    unmatched_ids = {
-        item["replyId"]
+    # Soft promote clears unmatched; the company_TBD stub still gets a
+    # LinkedIn reply-queue replyId (may score as pass / not sit in a funnel).
+    assert not any(
+        m.get("messageId") == "imap:<unmatched-thread@linkedin.com>"
+        for m in data["unmatched_communications"]
+    )
+    soft_items = [
+        item
         for item in data["linkedin_reply_queue"]
         if item.get("messageId") == "imap:<unmatched-thread@linkedin.com>"
-    }
-    assert unmatched_ids
-    unmatched_row = next(
-        m for m in data["unmatched_communications"]
-        if m["messageId"] == "imap:<unmatched-thread@linkedin.com>"
-    )
-    assert unmatched_row["linkedinReplyId"] in unmatched_ids
+        or (item.get("company") == "company_TBD" and item.get("normalizedKey"))
+    ]
+    assert soft_items, "expected a soft-promoted company_TBD stub in the reply queue"
+    assert soft_items[0].get("replyId")
 
     text = render_pending_actions._render_html(data, output_root=tmp_path)
     assert "LinkedIn reply" in text

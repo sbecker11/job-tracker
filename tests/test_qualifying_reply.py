@@ -308,10 +308,27 @@ def test_extract_soft_theme_greeting_falls_back_to_role_tbd():
         "https://www.linkedin.com/messaging/thread/2-abc/\n\n"
         "Would you be open to a quick chat about a role?\n"
     )
-    role = extract_soft_theme_role(body, subject="Happy Thursday!")
+    assert extract_soft_theme_role(body, subject="Happy Thursday!") is None
+    role = extract_soft_theme_role(
+        body, subject="Happy Thursday!", allow_role_tbd_fallback=True
+    )
     assert role is not None
     assert role.company == COMPANY_TBD_PLACEHOLDER
     assert role.title == "Role TBD for Karley"
+
+
+def test_extract_soft_theme_scan_skips_thin_re_subject():
+    body = (
+        "Re: role\n\n        Someone\n        Reply\n"
+        "https://www.linkedin.com/messaging/thread/2-abc/\n"
+    )
+    assert extract_soft_theme_role(body, subject="Re: role") is None
+    role = extract_soft_theme_role(
+        body, subject="Re: role", allow_role_tbd_fallback=True
+    )
+    assert role is not None
+    assert role.company == COMPANY_TBD_PLACEHOLDER
+    assert "Role TBD" in role.title
 
 
 def test_extract_soft_theme_substantive_subject_without_role_noun():
@@ -320,7 +337,17 @@ def test_extract_soft_theme_substantive_subject_without_role_noun():
         "https://www.linkedin.com/messaging/thread/2-abc/\n\n"
         "I have a Snowflake Cortex contract — interested?\n"
     )
-    role = extract_soft_theme_role(body, subject="Snowflake Cortex Contract - Remote")
+    # Scan path requires a role-theme subject; parked unmatched allows
+    # substantive subjects via allow_role_tbd_fallback.
+    assert (
+        extract_soft_theme_role(body, subject="Snowflake Cortex Contract - Remote")
+        is None
+    )
+    role = extract_soft_theme_role(
+        body,
+        subject="Snowflake Cortex Contract - Remote",
+        allow_role_tbd_fallback=True,
+    )
     assert role is not None
     assert role.company == COMPANY_TBD_PLACEHOLDER
     assert "Snowflake Cortex Contract" in role.title
