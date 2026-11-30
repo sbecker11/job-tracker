@@ -490,9 +490,10 @@ def render(conn, *, output_root: Path, now: datetime, automation_state_dir: Path
     # Heal applied_at / same-URL twin lags before bucketing so Ready to apply
     # does not keep resurfacing already-submitted postings (2026-08-04).
     heal_applied_crm(conn)
-    # Promote structured LinkedIn pitches (Position: + agency) out of the
-    # unmatched park into stub leads — free heuristic, no LLM (2026-08-04).
-    promote_heuristic_unmatched(conn)
+    # Promote structured LinkedIn pitches (Position: + agency) and soft
+    # theme-only pitches (company_TBD) out of the unmatched park into stub
+    # leads — free heuristic, no LLM (2026-08-04 / 2026-11-30).
+    promote_heuristic_unmatched(conn, output_root=output_root)
     rows = [dict(r) for r in conn.execute(f"SELECT {_LEAD_COLUMNS} FROM job_leads")]
 
     # Per-company distinct titles across ALL rows/statuses (mirrors

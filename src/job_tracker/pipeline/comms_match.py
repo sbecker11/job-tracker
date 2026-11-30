@@ -47,13 +47,18 @@ from job_tracker.pipeline import store
 from job_tracker.pipeline.llm_extract import DEFAULT_MODEL as DEFAULT_LLM_EXTRACT_MODEL
 from job_tracker.pipeline.llm_extract import extract_roles_llm_cached
 from job_tracker.pipeline.pitch_match import find_lead_for_same_pitch, recruiter_name_for_mail
-from job_tracker.pipeline.qualifying_reply import extract_role_heuristic
+from job_tracker.pipeline.qualifying_reply import (
+    COMPANY_TBD_PLACEHOLDER,
+    extract_role_heuristic,
+    extract_soft_theme_role,
+)
 
 MatchTier = str  # "thread_id" | "message_id_ref" | "linkedin_thread" | "contact_email" | "named_end_client" | "llm_company_title" | "llm_company_only" | "llm_new_lead" | "heuristic_company_title" | "heuristic_new_lead" | "unmatched"
 
-# Recruiter/agency umbrella leads (PCC "end-client TBD", staffing firms).
-# When a later message in that thread names a different existing company+title
-# (the end client), file the communication on that job instead.
+# Recruiter/agency umbrella leads (PCC "end-client TBD", staffing firms,
+# soft-pitch company_TBD stubs). When a later message in that thread names
+# a different existing company+title (the end client), file the
+# communication on that job instead.
 _AGENCY_LEAD_MARKERS = (
     "recruitment",
     "recruiting",
@@ -61,6 +66,7 @@ _AGENCY_LEAD_MARKERS = (
     "end-client",
     "endclient",
     "end client",
+    COMPANY_TBD_PLACEHOLDER.lower(),
 )
 
 
@@ -258,7 +264,13 @@ def match_message_to_job(
 
     # Free heuristic before paid LLM (2026-08-04): structured InMails with
     # Position: + agency Inc line become stub leads without API spend.
-    heuristic = extract_role_heuristic(message.combined_text or "", subject=message.subject or "")
+    # Soft theme-only pitches (clear role subject, no end client) become
+    # company_TBD stubs (2026-11-30).
+    body = message.combined_text or ""
+    subject = message.subject or ""
+    heuristic = extract_role_heuristic(body, subject=subject) or extract_soft_theme_role(
+        body, subject=subject
+    )
     if heuristic is not None:
         outcome = outcome_from_role(conn, heuristic, source="heuristic")
         if outcome is not None:

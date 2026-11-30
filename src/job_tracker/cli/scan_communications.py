@@ -118,6 +118,7 @@ from job_tracker.pipeline.store import (
     DEFAULT_DB_PATH,
     add_job_conversation,
     add_job_document,
+    append_lead_note,
     connect,
     get_sibling_titles,
     is_communication_seen,
@@ -237,7 +238,14 @@ def _update_lead_jd_text(conn, job_key: str, role: ExtractedRole, message: Email
     return True
 
 
-def _create_lead_from_extraction(conn, role: ExtractedRole, message: EmailMessage, message_id: str) -> str:
+def _create_lead_from_extraction(
+    conn,
+    role: ExtractedRole,
+    message: EmailMessage,
+    message_id: str,
+    *,
+    output_root: Path | None = None,
+) -> str:
     """"If the company and title can be extracted... add it as a new
     document for that company+title - in the DB" (2026-07-17): a brand-new
     stub lead for an `MatchOutcome.is_new_lead_candidate` message —
@@ -245,9 +253,24 @@ def _create_lead_from_extraction(conn, role: ExtractedRole, message: EmailMessag
     package) per the same instruction's "no need to go off the happy path."
     Scored with the free rule-based pass only so it shows up honestly in the
     funnel dashboard rather than sitting at the 0.0/"review" defaults until
-    the next `render_pending_actions.py` rescore. Returns the new job_key."""
+    the next `render_pending_actions.py` rescore. Soft ``company_TBD`` stubs
+    still get an empty package folder so Find JD can link it. Returns the
+    new job_key."""
+    from job_tracker.pipeline.qualifying_reply import (
+        COMPANY_TBD_PLACEHOLDER,
+        _ensure_stub_package_folder,
+    )
+
     jd_text = (role.snippet or message.combined_text or "").strip()
     score = score_jd(jd_text) if jd_text else None
+    rationale = list(score.rationale) if score else [
+        f"Created from a LinkedIn message ({message_id}); no JD text yet"
+    ]
+    if role.company == COMPANY_TBD_PLACEHOLDER:
+        rationale = [
+            "Soft pitch stub: company placeholder company_TBD (unconfirmed; rename when end client is known)",
+            *rationale,
+        ]
     lead = JobLead(
         company=role.company,
         title=role.title,
@@ -261,9 +284,23 @@ def _create_lead_from_extraction(conn, role: ExtractedRole, message: EmailMessag
         match_pct=score.match_pct if score else 0.0,
         matched_skills=list(score.matched_skills) if score else [],
         verdict=score.verdict if score else "review",
-        rationale=list(score.rationale) if score else [f"Created from a LinkedIn message ({message_id}); no JD text yet"],
+        rationale=rationale,
     )
     upsert_lead(conn, lead)
+    if role.company == COMPANY_TBD_PLACEHOLDER:
+        try:
+            append_lead_note(
+                conn,
+                lead.normalized_key,
+                "company unconfirmed (placeholder company_TBD)",
+            )
+        except ValueError:
+            pass
+        _ensure_stub_package_folder(
+            company=role.company,
+            title=role.title,
+            output_root=output_root,
+        )
     return lead.normalized_key
 
 
@@ -314,7 +351,13 @@ def _scan_one(
 
     job_key = outcome.job_key
     if outcome.is_new_lead_candidate:
-        job_key = _create_lead_from_extraction(conn, outcome.extracted_role, message, message_id)
+        job_key = _create_lead_from_extraction(
+            conn,
+            outcome.extracted_role,
+            message,
+            message_id,
+            output_root=output_root,
+        )
         result["job_key"] = job_key
         result["action"] = "new lead created"
     elif (

@@ -38,7 +38,7 @@ is updated first.
 | **Contact** | A person or inbox tied to a lead — `job_contacts`. |
 | **Conversation** | One logged message on a lead — `job_conversations` (inbound / outbound / other). |
 | **Unmatched message** | Mail not yet tied to a lead — `unmatched_messages`. |
-| **Stub lead** | Placeholder lead ("End-client TBD via <name>", "Role TBD") created so a conversation has a home. |
+| **Stub lead** | Placeholder lead created so a conversation has a home. Soft theme pitches use company exactly **`company_TBD`** (renamable) with a subject-derived title; decline/reply stubs may still use "End-client TBD via \<name\>" / "Role TBD". |
 | **Card** | One row on the Pending Actions page. |
 | **Stage** | Card column: Clarify → Send résumé → Wait → Decide/apply. |
 | **Channel** | How a conversation travels: `linkedin`, `email`, `sms`, `other`. |
@@ -86,6 +86,7 @@ is updated first.
 | MAT-4 | Gmail and IMAP copies of the same thread must resolve to the same lead (thread ids differ across mailboxes, so match by Message-Id / References too). | test: `test_cross_mailbox_thread.py` | OK — 2026-10-22: both readers keep Message-Id, References and In-Reply-To; conversations store the Message-Id; `comms_match` tier `message_id_ref` runs right after the thread-id tier and only links when every hit is one lead. The same email from the other mailbox is also caught as a duplicate by Message-Id. Gmail rows logged before today have no stored Message-Id, so only IMAP-first threads match backward |
 | MAT-5 | Unmatched inbound goes to `unmatched_messages` (Gmail label `JobTracker/NeedsFollowup`). Unmatched outbound is logged once it can be matched later, not dropped. | test: `test_communications.py` | OK — 2026-10-22: unmatched outbound isn't marked seen, so each run retries it until it matches or ages out of the 14-day `--newer-than` window |
 | MAT-6 | A reply Shawn records for an unmatched message (`record-unmatched-reply`) creates or reuses a stub lead, resolves every copy, logs the reply outbound and starts the wait clock. | test: `test_record_unmatched_reply.py` | OK |
+| MAT-7 | A soft LinkedIn/recruiter pitch with a clear role theme in the subject (role noun) but no recoverable end client becomes a stub lead with company exactly **`company_TBD`** and title from the subject theme (plus ` for <RecruiterFirstName>` when known). Creates `~/Desktop/Resumes/2026/company_TBD/<Role>/`, resolves unmatched copies, and notes the company as unconfirmed. Structured Position:/agency pitches still use the real agency name. Runs on scan (`comms_match` heuristic) and on pending-actions render (`promote_heuristic_unmatched`). | `qualifying_reply.extract_soft_theme_role`; test: `test_qualifying_reply.py` | OK (2026-11-30) |
 
 ## 5. Contacts
 
