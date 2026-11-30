@@ -139,10 +139,43 @@ body {
   align-items: baseline;
 }
 
+.find-mail-lead-label .company-link,
+.find-mail-lead-label .title-link {
+  color: #c5daf5;
+  text-decoration: underline;
+  text-decoration-color: rgba(197, 218, 245, 0.45);
+  text-underline-offset: 2px;
+}
+
+.find-mail-lead-label .company-link:hover,
+.find-mail-lead-label .title-link:hover {
+  color: #e8f1ff;
+  text-decoration-color: #e8f1ff;
+}
+
 .find-mail-folder {
   font-size: 0.75rem;
   color: var(--muted);
   font-family: ui-monospace, monospace;
+}
+
+.find-mail-path {
+  margin: 4px 0 0;
+  font-size: 0.78rem;
+  font-family: ui-monospace, monospace;
+  color: var(--muted);
+}
+
+.find-mail-path a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: rgba(197, 218, 245, 0.35);
+  text-underline-offset: 2px;
+}
+
+.find-mail-path a:hover {
+  color: #c5daf5;
+  text-decoration-color: #c5daf5;
 }
 
 .find-mail-meta {

@@ -32,7 +32,9 @@ Legacy `var/pending-actions.html` is still written but left alone as the old UI.
 The **Find JD email** box searches every lead (including skipped/closed),
 every stored field (JD text, notes, LLM review, contacts, conversations,
 documents, meetings, offers, processed mail), résumé-package files under
-`~/Desktop/Resumes/2026/`, and Spexture IMAP across all folders. It needs
+`~/Desktop/Resumes/2026/`, and Spexture IMAP across all folders. Each
+tracked hit links company / role (and shows the package path) to the lead
+folder via the same Finder helpers as Decide/Apply and Archived. It needs
 `scripts/find_mail_api.py` on `127.0.0.1:3175`, which
 `tools/pending-actions-ui-server/run.sh` starts next to Vite.
 

@@ -19,6 +19,7 @@ export type FindMailHit = {
   match_fields?: string[]
   folder_path?: string
   company_folder_path?: string
+  folder_display?: string
   reveal_url?: string
   hostinger_url: string
   lead_href: string
@@ -51,6 +52,15 @@ async function fetchFindMail(query: string): Promise<FindMailResult> {
   )
 }
 
+function packagePathLabel(hit: FindMailHit): string {
+  if (hit.folder_display?.trim()) return hit.folder_display.trim()
+  const path = hit.folder_path || hit.company_folder_path || ''
+  const marker = '/Resumes/2026/'
+  const at = path.indexOf(marker)
+  if (at >= 0) return `~/Desktop/Resumes/2026/${path.slice(at + marker.length)}`
+  return path
+}
+
 function HitList({
   title,
   hits,
@@ -70,20 +80,68 @@ function HitList({
       ) : (
         <ul>
           {hits.map((hit, i) => {
-            const leadLabel = [hit.company, hit.title].filter(Boolean).join(' — ')
             const statusNote = hit.status ? ` (${hit.status})` : ''
-            const folderHref = revealFolderUrl(hit.reveal_url) || revealFolderUrl(hit.folder_path) || revealFolderUrl(hit.company_folder_path)
+            const roleHref =
+              revealFolderUrl(hit.reveal_url) ||
+              revealFolderUrl(hit.folder_path) ||
+              revealFolderUrl(hit.company_folder_path)
+            const companyHref = revealFolderUrl(hit.company_folder_path)
+            const pathLabel = packagePathLabel(hit)
             const openLead = (e: MouseEvent<HTMLAnchorElement>) => {
               if (!hit.job_key || !onOpenLead) return
               e.preventDefault()
               onOpenLead(hit.job_key)
             }
+            const subjectFallback = hit.subject || '(no subject)'
             return (
               <li key={`${hit.source}-${hit.job_key || hit.subject}-${hit.date}-${i}`}>
                 <div className="find-mail-hit-head">
-                  <strong>{leadLabel || hit.subject || '(no subject)'}</strong>
+                  {hit.company || hit.title ? (
+                    <strong className="find-mail-lead-label">
+                      {hit.company ? (
+                        companyHref ? (
+                          <a
+                            className="company-link"
+                            href={companyHref}
+                            title="Open company folder in Finder"
+                          >
+                            {hit.company}
+                          </a>
+                        ) : (
+                          hit.company
+                        )
+                      ) : null}
+                      {hit.company && hit.title ? ' — ' : null}
+                      {hit.title ? (
+                        roleHref ? (
+                          <a
+                            className="title-link"
+                            href={roleHref}
+                            title="Open this role's folder in Finder"
+                          >
+                            {hit.title}
+                          </a>
+                        ) : (
+                          hit.title
+                        )
+                      ) : null}
+                    </strong>
+                  ) : (
+                    <strong>{subjectFallback}</strong>
+                  )}
                   {hit.folder ? <span className="find-mail-folder">{hit.folder}</span> : null}
                 </div>
+                {pathLabel ? (
+                  <p className="find-mail-path">
+                    {roleHref ? (
+                      <a href={roleHref} title="Open this role's folder in Finder">
+                        {pathLabel}
+                      </a>
+                    ) : (
+                      pathLabel
+                    )}
+                  </p>
+                ) : null}
                 <div className="find-mail-meta">
                   {[
                     hit.from_address,
@@ -95,8 +153,8 @@ function HitList({
                     .join(' · ')}
                 </div>
                 <p className="find-mail-links">
-                  {folderHref ? (
-                    <a className="btn link" href={folderHref}>
+                  {roleHref ? (
+                    <a className="btn link" href={roleHref}>
                       Open folder
                     </a>
                   ) : null}

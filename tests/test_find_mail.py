@@ -146,6 +146,8 @@ def test_search_db_collapses_many_conversations_to_one_lead(tmp_path: Path):
     assert keyed[0]["subject"] == "Artech — Data Engineer"
     assert keyed[0]["reveal_url"].startswith("smb://mini1.local/Resumes/2026/")
     assert keyed[0]["folder_path"]
+    assert keyed[0]["folder_display"].startswith("~/Desktop/Resumes/2026/")
+    assert "Artech" in keyed[0]["folder_display"]
 
 
 def test_search_combines_db_and_mocked_imap(tmp_path: Path):
@@ -268,6 +270,8 @@ def test_search_db_matches_package_file_contents(tmp_path: Path):
     keyed = [h for h in hits if h.get("job_key") == "artech::data engineer"]
     assert keyed
     assert any("Followup.txt" in f for f in keyed[0].get("match_fields") or [])
+    assert keyed[0]["folder_path"].startswith(str(root))
+    assert keyed[0]["folder_display"].endswith("Artech/Data_Engineer")
 
 
 def test_search_db_matches_job_document_file(tmp_path: Path):
