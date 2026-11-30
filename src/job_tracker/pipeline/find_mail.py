@@ -345,7 +345,7 @@ def search_db(
             )
         )
 
-    collapsed = _collapse_db_hits_to_leads(conn, hits)
+    collapsed = _collapse_db_hits_to_leads(conn, hits, output_root=output_root)
     for hit in collapsed:
         job_key = (hit.get("job_key") or "").strip()
         if job_key and fields_by_key.get(job_key):
@@ -488,13 +488,67 @@ def _search_document_contents(
             snippet_by_key.setdefault(row["job_key"], text)
 
 
+def _relative_package_path(folder_path: str, output_root: Path) -> str:
+    """Display path like ``~/Desktop/Resumes/2026/Acme/Engineer`` for Find JD rows."""
+    text = (folder_path or "").strip()
+    if not text:
+        return ""
+    try:
+        rel = Path(text).resolve().relative_to(Path(output_root).expanduser().resolve())
+        return f"~/Desktop/Resumes/2026/{rel.as_posix()}"
+    except (OSError, ValueError):
+        marker = "/Resumes/2026/"
+        at = text.find(marker)
+        if at >= 0:
+            return f"~/Desktop/Resumes/2026/{text[at + len(marker) :].lstrip('/')}"
+        return text
+
+
+def _attach_hit_folder_links(
+    hit: dict[str, Any],
+    *,
+    conn: sqlite3.Connection | None = None,
+    output_root: Path,
+) -> None:
+    """Set folder_path / company_folder_path / reveal_url / folder_display on a hit."""
+    from job_tracker.pipeline.pending_workflow import _company_folder_abs, _package_folder_abs
+
+    company = (hit.get("company") or "").strip()
+    title = (hit.get("title") or "").strip()
+    if not company and not title:
+        return
+    if conn is not None and company:
+        folder_path, _ready = _package_folder_abs(
+            conn,
+            company=company or "Unknown",
+            title=title or company or "Unknown",
+            output_root=output_root,
+        )
+    else:
+        from job_tracker.pipeline.llm_apply import _safe_filename
+
+        company_safe = _safe_filename(company or "Unknown")
+        title_safe = _safe_filename(title or company or "Unknown")
+        folder_path = str(Path(output_root) / company_safe / title_safe)
+    company_folder = _company_folder_abs(
+        company=company or "Unknown", output_root=output_root
+    )
+    hit["folder_path"] = folder_path
+    hit["company_folder_path"] = company_folder
+    hit["reveal_url"] = smb_folder_url(folder_path) or ""
+    hit["folder_display"] = _relative_package_path(folder_path, output_root)
+
+
 def _collapse_db_hits_to_leads(
-    conn: sqlite3.Connection, hits: list[dict[str, Any]]
+    conn: sqlite3.Connection,
+    hits: list[dict[str, Any]],
+    *,
+    output_root: Path | None = None,
 ) -> list[dict[str, Any]]:
     """One row per tracked lead. Unmatched mail with no job_key stays as-is."""
     from job_tracker.pipeline.llm_apply import DEFAULT_OUTPUT_ROOT
-    from job_tracker.pipeline.pending_workflow import _company_folder_abs, _package_folder_abs
 
+    root = Path(output_root) if output_root is not None else DEFAULT_OUTPUT_ROOT
     by_key: dict[str, dict[str, Any]] = {}
     leftover: list[dict[str, Any]] = []
     for hit in hits:
@@ -533,15 +587,6 @@ def _collapse_db_hits_to_leads(
                 "SELECT COUNT(*) AS n FROM job_conversations WHERE job_key = ?", (key,)
             ).fetchone()["n"]
         )
-        folder_path, _ready = _package_folder_abs(
-            conn,
-            company=company or "Unknown",
-            title=title or company or "Unknown",
-            output_root=DEFAULT_OUTPUT_ROOT,
-        )
-        company_folder = _company_folder_abs(
-            company=company or "Unknown", output_root=DEFAULT_OUTPUT_ROOT
-        )
         who = hit.get("contact_name") or hit.get("from_address") or ""
         status = hit.get("status") or ""
         bits = [who, f"{comm_count} communication" + ("" if comm_count == 1 else "s")]
@@ -551,10 +596,11 @@ def _collapse_db_hits_to_leads(
         hit["snippet"] = " · ".join(b for b in bits if b)
         hit["match_fields"] = sorted(set(hit.get("match_fields") or []))
         hit["comm_count"] = comm_count
-        hit["folder_path"] = folder_path
-        hit["company_folder_path"] = company_folder
-        hit["reveal_url"] = smb_folder_url(folder_path) or ""
+        _attach_hit_folder_links(hit, conn=conn, output_root=root)
         out.append(hit)
+    for hit in leftover:
+        if (hit.get("company") or hit.get("title")) and not hit.get("folder_path"):
+            _attach_hit_folder_links(hit, conn=None, output_root=root)
     out.sort(key=lambda h: h.get("date") or "", reverse=True)
     return out + leftover
 
