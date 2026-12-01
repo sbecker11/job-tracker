@@ -100,6 +100,20 @@ def _wait_followup_days() -> int:
     except Exception:
         return 7
 
+
+# Default window a freshly ingested inbox/LinkedIn message stays at the top
+# of Pending Actions (Sort = Task priority). Overridable via framework.yaml.
+NEW_MESSAGE_PRIORITY_HOURS = 24
+
+
+def _new_message_priority_hours() -> int:
+    """Hours after first_seen / last inbound that a card keeps tier-0 priority."""
+    try:
+        thresholds = (load_framework(DEFAULT_FRAMEWORK_PATH).get("thresholds") or {})
+        return int(thresholds.get("new_message_priority_hours", NEW_MESSAGE_PRIORITY_HOURS))
+    except Exception:
+        return NEW_MESSAGE_PRIORITY_HOURS
+
 _RESUME_ASK_RE = re.compile(
     r"(?i)\b("
     r"send (me )?(your |a )?(resume|résumé|cv)|"
@@ -671,18 +685,27 @@ def build_clarify_queue(
             thread_url=item.get("threadUrl") or "",
             gmail_url=item.get("gmailUrl") or "",
         )
-        _add(
-            {
-                **item,
-                "stage": "clarify",
-                "channel": channel,
-                "contactAttempts": max(1, attempts),
-                "replyDue": True,
-                "unansweredDays": unanswered_days,
-                "actionHint": next_action,
-                "nextAction": next_action,
-            }
-        )
+        detected = (item.get("detectedAt") or item.get("lastInboundAt") or "").strip()
+        if key and not detected:
+            convs_for_ts = list(list_job_conversations(conn, key))
+            human_in = _human_inbound_conversations(convs_for_ts)
+            if human_in:
+                latest_in = max(human_in, key=lambda c: _sort_time(c["occurred_at"]))
+                detected = (latest_in["occurred_at"] or "").strip()
+        linked = {
+            **item,
+            "stage": "clarify",
+            "channel": channel,
+            "contactAttempts": max(1, attempts),
+            "replyDue": True,
+            "unansweredDays": unanswered_days,
+            "actionHint": next_action,
+            "nextAction": next_action,
+        }
+        if detected:
+            linked.setdefault("lastInboundAt", detected)
+            linked.setdefault("detectedAt", detected)
+        _add(linked)
 
     # Email (and any non-LinkedIn) unmatched pitches with a draft + replyable contact.
     for m in unmatched_communications:
@@ -728,6 +751,7 @@ def build_clarify_queue(
             thread_url=thread,
             dealbreaker=blocker.label if blocker else "",
         )
+        detected = (m.get("detectedAt") or "").strip()
         _add(
             {
                 "kind": "unmatched",
@@ -748,6 +772,8 @@ def build_clarify_queue(
                 "contactAttempts": 1,
                 "replyDue": True,
                 "unansweredDays": m.get("ageDays") or 0,
+                "detectedAt": detected,
+                "lastInboundAt": detected,
                 "actionHint": next_action,
                 "nextAction": next_action,
             }
@@ -1822,6 +1848,7 @@ def build_stale_active_queue(
     return queue
 
 
+TIER_NEW = 0
 TIER_LIVE = 1
 TIER_APPLY = 2
 TIER_SEND_PACKAGE = 3
@@ -1833,6 +1860,7 @@ TIER_DECLINE = 8
 TIER_DEAD = 9
 
 TODAY_TIERS = {
+    TIER_NEW: "New message — just in",
     TIER_LIVE: "Interviewing or offer in play",
     TIER_APPLY: "Package ready — apply directly",
     TIER_SEND_PACKAGE: "Package ready — recruiter waiting",
@@ -1862,6 +1890,74 @@ def direct_outreach_keys(conn) -> frozenset[str]:
     )
 
 
+def _hours_since(ts: str | None, now: datetime) -> float | None:
+    """Hours between `ts` and `now`, or None when `ts` is missing/unparsable."""
+    if not (ts or "").strip():
+        return None
+    when = _sort_time(ts)
+    if when == datetime.min.replace(tzinfo=timezone.utc):
+        return None
+    n = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    w = when if when.tzinfo else when.replace(tzinfo=n.tzinfo)
+    return max(0.0, (n - w).total_seconds() / 3600.0)
+
+
+def _freshness_hours(item: dict, now: datetime) -> float | None:
+    """Hours since the newest of lastInboundAt / firstSeenAt / detectedAt."""
+    hours = [
+        h
+        for h in (
+            _hours_since(item.get("lastInboundAt"), now),
+            _hours_since(item.get("firstSeenAt"), now),
+            _hours_since(item.get("detectedAt"), now),
+        )
+        if h is not None
+    ]
+    return min(hours) if hours else None
+
+
+def attach_message_freshness(items: list[dict], *, conn) -> None:
+    """Stamp firstSeenAt / lastInboundAt on lead cards from leads.db.
+
+    Unmatched / LinkedIn cards without a normalizedKey keep whatever
+    detectedAt / lastInboundAt the clarify builder already set.
+    """
+    keys = sorted({str(i["normalizedKey"]) for i in items if i.get("normalizedKey")})
+    if not keys:
+        return
+    placeholders = ",".join("?" for _ in keys)
+    first_seen = {
+        str(r[0]): (r[1] or "")
+        for r in conn.execute(
+            f"SELECT normalized_key, first_seen FROM job_leads WHERE normalized_key IN ({placeholders})",
+            keys,
+        )
+    }
+    last_inbound = {
+        str(r[0]): (r[1] or "")
+        for r in conn.execute(
+            f"""
+            SELECT job_key, MAX(occurred_at)
+            FROM job_conversations
+            WHERE job_key IN ({placeholders})
+              AND lower(COALESCE(direction, '')) = 'inbound'
+            GROUP BY job_key
+            """,
+            keys,
+        )
+    }
+    for item in items:
+        key = item.get("normalizedKey") or ""
+        if not key:
+            continue
+        fs = first_seen.get(key) or ""
+        if fs and not item.get("firstSeenAt"):
+            item["firstSeenAt"] = fs
+        li = last_inbound.get(key) or ""
+        if li and not item.get("lastInboundAt"):
+            item["lastInboundAt"] = li
+
+
 def annotate_today_order(
     *,
     clarify: list[dict],
@@ -1870,27 +1966,43 @@ def annotate_today_order(
     decide_apply: dict[str, list[dict]],
     dead_days: int = PROBABLY_DEAD_DAYS,
     direct_keys: frozenset[str] = frozenset(),
+    now: datetime | None = None,
+    fresh_hours: int | None = None,
 ) -> None:
     """Stamp `todayTier` / `todayLabel` / `todayRank` on every active item so
     the UI's single list reads as "what to do next, in order" across stages.
 
-    Tiers follow the likelihood of an interview (Shawn, 2026-11-09):
-    interviewing / offer / reopened → package ready, apply directly → package
-    ready for a waiting recruiter (résumé asks first) → recruiter waiting for
-    a reply → follow-up due → decide → sent and waiting → decline (dealbreaker) →
-    probably dead (silent `dead_days`+ or stale active status). Within a
-    tier, leads in `direct_keys` (direct recruiter outreach) come first,
-    then the better match.
+    Tiers follow the likelihood of an interview (Shawn, 2026-11-09), with a
+    top tier for freshly ingested inbox/LinkedIn messages (CARD-7 / CARD-18):
+    new message → interviewing / offer / reopened → package ready, apply
+    directly → package ready for a waiting recruiter (résumé asks first) →
+    recruiter waiting for a reply → follow-up due → decide → sent and waiting
+    → decline (dealbreaker) → probably dead (silent `dead_days`+ or stale
+    active status). Within a tier, leads in `direct_keys` (direct recruiter
+    outreach) come first, then the better match. Fresh cards (≤ `fresh_hours`
+    since first_seen / last inbound) stay in tier 0 regardless of stage.
     """
     ranked: list[tuple[tuple, dict]] = []
+    clock = now or datetime.now(timezone.utc)
+    window = float(fresh_hours if fresh_hours is not None else _new_message_priority_hours())
 
     def _add(item: dict, tier: int, sub: tuple) -> None:
-        item["todayTier"] = tier
-        item["todayLabel"] = TODAY_TIERS[tier]
         # A reply to a message Shawn already sent outranks a new pitch in the
         # same tier, including a direct-recruiter pitch (CARD-17).
         answered = 0 if item.get("theirReply") else 1
         direct = 0 if item.get("normalizedKey") in direct_keys else 1
+        fresh = _freshness_hours(item, clock)
+        if fresh is not None and fresh <= window:
+            item["todayTier"] = TIER_NEW
+            item["todayLabel"] = TODAY_TIERS[TIER_NEW]
+            item["newMessage"] = True
+            # Newest first within the new-message tier, then replied-to-you,
+            # then direct-recruiter, then the stage's own sub-key.
+            ranked.append(((TIER_NEW, fresh, answered, direct, *sub), item))
+            return
+        item.pop("newMessage", None)
+        item["todayTier"] = tier
+        item["todayLabel"] = TODAY_TIERS[tier]
         ranked.append(((tier, answered, direct, *sub), item))
 
     for item in clarify:
@@ -2255,12 +2367,14 @@ def build_workflow_payload(
     from job_tracker.pipeline.llm_reply import apply_llm_drafts
 
     apply_llm_drafts([*clarify, *send_resume, *wait_schedule], conn)
+    attach_message_freshness(status_items, conn=conn)
     annotate_today_order(
         clarify=clarify,
         send_resume=send_resume,
         wait_schedule=wait_schedule,
         decide_apply=decide_apply,
         direct_keys=direct_outreach_keys(conn),
+        now=now,
     )
 
     archived_leads = _list_archived_leads(conn, age_days_fn=age_days_fn, now=now)

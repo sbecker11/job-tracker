@@ -6,14 +6,23 @@ from pathlib import Path
 
 import pytest
 
-from job_tracker.pipeline.models import UnmatchedMessage
+from job_tracker.pipeline.llm_apply import _safe_filename
+from job_tracker.pipeline.models import JobLead, UnmatchedMessage
 from job_tracker.pipeline.qualifying_reply import (
+    COMPANY_TBD_PLACEHOLDER,
     detect_pitch_gaps,
     draft_qualifying_reply,
     extract_role_heuristic,
+    extract_soft_theme_role,
     promote_heuristic_unmatched,
+    relabel_endclient_tbd_via_leads,
 )
-from job_tracker.pipeline.store import connect, list_unmatched_messages, record_unmatched_message
+from job_tracker.pipeline.store import (
+    connect,
+    list_unmatched_messages,
+    record_unmatched_message,
+    upsert_lead,
+)
 
 MADHVENDRA = """
 Exciting opportunity in software and data engineering
@@ -227,17 +236,244 @@ def test_promote_heuristic_unmatched(tmp_path: Path):
             body_text=EVAN,
         ),
     )
-    promoted = promote_heuristic_unmatched(conn)
+    promoted = promote_heuristic_unmatched(conn, output_root=tmp_path / "packages")
+    assert len(promoted) == 2
+    assert len(list_unmatched_messages(conn)) == 0
+    by_key = {
+        row["normalized_key"]: row
+        for row in conn.execute("SELECT normalized_key, company, title, source_label FROM job_leads")
+    }
+    madh = next(k for k in promoted if "llm data engineer" in k)
+    evan = next(k for k in promoted if k != madh)
+    assert "KPG99" in by_key[madh]["company"].upper()
+    assert by_key[madh]["title"] == "LLM Data Engineer"
+    assert by_key[evan]["company"] == COMPANY_TBD_PLACEHOLDER
+    assert by_key[evan]["title"] == "AI Engineer for Evan"
+    assert by_key[evan]["source_label"] == "linkedin_message"
+    soft_dir = (
+        tmp_path
+        / "packages"
+        / _safe_filename(COMPANY_TBD_PLACEHOLDER)
+        / _safe_filename("AI Engineer for Evan")
+    )
+    assert soft_dir.is_dir()
+    conn.close()
+
+
+PAWAN = """
+Texas Initiative – Data Infrastructure & Applied AI Engineering
+Texas Initiative – Data Infrastructure & Applied AI Engineering
+
+        Pawan Shahi
+
+        Reply
+        https://www.linkedin.com/messaging/thread/2-MzliYmM5OGQtODMyMi00M2UzLThmMzMtMjhhNzUzMDMxOWMzXzEwMA==/
+
+Happy Monday, Shawn!
+Your background in software engineering, data architecture, and applied AI caught my attention.
+I am doing preliminary talent sourcing for an early-stage industrial/infrastructure initiative in Texas.
+Would you be open to hearing more?
+
+Pawan Shahi
+Independent Recruitment Consultant
+"""
+
+
+def test_extract_soft_theme_role_pawan_style():
+    assert extract_role_heuristic(
+        PAWAN, subject="Texas Initiative – Data Infrastructure & Applied AI Engineering"
+    ) is None
+    role = extract_soft_theme_role(
+        PAWAN, subject="Texas Initiative – Data Infrastructure & Applied AI Engineering"
+    )
+    assert role is not None
+    assert role.company == COMPANY_TBD_PLACEHOLDER
+    assert role.title == "Data Infrastructure & Applied AI Engineering for Pawan"
+    assert role.source == "linkedin_soft_theme"
+
+
+def test_extract_soft_theme_skips_when_end_client_named():
+    body = (
+        "Hi Shawn\nClient: Acme Corp\nWe need a Senior Data Engineer for our platform.\n"
+        "Jane Doe\nReply\nhttps://www.linkedin.com/messaging/thread/2-abc/\n"
+    )
+    assert (
+        extract_soft_theme_role(body, subject="Senior Data Engineer - Remote") is None
+    )
+
+
+def test_extract_soft_theme_greeting_falls_back_to_role_tbd():
+    body = (
+        "Happy Thursday!\n\n        Karley Monell\n        Reply\n"
+        "https://www.linkedin.com/messaging/thread/2-abc/\n\n"
+        "Would you be open to a quick chat about a role?\n"
+    )
+    assert extract_soft_theme_role(body, subject="Happy Thursday!") is None
+    role = extract_soft_theme_role(
+        body, subject="Happy Thursday!", allow_role_tbd_fallback=True
+    )
+    assert role is not None
+    assert role.company == COMPANY_TBD_PLACEHOLDER
+    assert role.title == "Role TBD for Karley"
+
+
+def test_extract_soft_theme_scan_skips_thin_re_subject():
+    body = (
+        "Re: role\n\n        Someone\n        Reply\n"
+        "https://www.linkedin.com/messaging/thread/2-abc/\n"
+    )
+    assert extract_soft_theme_role(body, subject="Re: role") is None
+    role = extract_soft_theme_role(
+        body, subject="Re: role", allow_role_tbd_fallback=True
+    )
+    assert role is not None
+    assert role.company == COMPANY_TBD_PLACEHOLDER
+    assert "Role TBD" in role.title
+
+
+def test_extract_soft_theme_substantive_subject_without_role_noun():
+    body = (
+        "Snowflake Cortex Contract - Remote\n\n        Charlie Wahler\n        Reply\n"
+        "https://www.linkedin.com/messaging/thread/2-abc/\n\n"
+        "I have a Snowflake Cortex contract — interested?\n"
+    )
+    # Scan path requires a role-theme subject; parked unmatched allows
+    # substantive subjects via allow_role_tbd_fallback.
+    assert (
+        extract_soft_theme_role(body, subject="Snowflake Cortex Contract - Remote")
+        is None
+    )
+    role = extract_soft_theme_role(
+        body,
+        subject="Snowflake Cortex Contract - Remote",
+        allow_role_tbd_fallback=True,
+    )
+    assert role is not None
+    assert role.company == COMPANY_TBD_PLACEHOLDER
+    assert "Snowflake Cortex Contract" in role.title
+    assert role.title.endswith("for Charlie")
+
+
+def test_extract_soft_theme_skips_message_replied_subject():
+    body = (
+        "Message replied: Sr. Analytics Engineer - Remote - FTE\n"
+        "InMail: You have a new message\n\n        Grant Naudet\n        Reply\n"
+        "https://www.linkedin.com/messaging/thread/2-abc/\n\nThank you for letting me know!\n"
+    )
+    assert (
+        extract_soft_theme_role(
+            body, subject="Message replied: Sr. Analytics Engineer - Remote - FTE"
+        )
+        is None
+    )
+
+
+def test_relabel_endclient_tbd_via_leads(tmp_path: Path):
+    conn = connect(tmp_path / "leads.db")
+    packages = tmp_path / "packages"
+    upsert_lead(
+        conn,
+        JobLead(
+            company="End-client TBD via Brianna Griffin",
+            title="Role TBD",
+            source_message_id="m1",
+            source_label="linkedin_message",
+            status="new",
+        ),
+    )
+    upsert_lead(
+        conn,
+        JobLead(
+            company="End-client TBD via Gabriella Fonseca",
+            title="Senior Software Engineer",
+            source_message_id="m2",
+            source_label="linkedin_message",
+            status="new",
+        ),
+    )
+    upsert_lead(
+        conn,
+        JobLead(
+            company="End-client TBD via Skip Me",
+            title="Role TBD",
+            source_message_id="m3",
+            source_label="linkedin_message",
+            status="skipped",
+        ),
+    )
+    keys = relabel_endclient_tbd_via_leads(conn, output_root=packages)
+    assert len(keys) == 2
+    rows = {
+        r["normalized_key"]: r
+        for r in conn.execute("SELECT normalized_key, company, title FROM job_leads")
+    }
+    brianna_key = next(k for k in keys if "brianna" in k)
+    gabi_key = next(k for k in keys if "gabriella" in k)
+    assert rows[brianna_key]["company"] == COMPANY_TBD_PLACEHOLDER
+    assert rows[brianna_key]["title"] == "Role TBD for Brianna"
+    assert rows[gabi_key]["company"] == COMPANY_TBD_PLACEHOLDER
+    assert rows[gabi_key]["title"] == "Senior Software Engineer for Gabriella"
+    skip_key = next(k for k in rows if "skip" in k)
+    assert rows[skip_key]["company"].startswith("End-client TBD")
+    assert (
+        packages
+        / _safe_filename(COMPANY_TBD_PLACEHOLDER)
+        / _safe_filename("Role TBD for Brianna")
+    ).is_dir()
+    conn.close()
+
+
+def test_promote_soft_theme_unmatched_creates_company_tbd_folder(tmp_path: Path):
+    conn = connect(tmp_path / "leads.db")
+    packages = tmp_path / "packages"
+    # Gmail copy first, then IMAP survivor — same LinkedIn thread collapses
+    # so only the survivor stays open; resolve still clears both.
+    record_unmatched_message(
+        conn,
+        UnmatchedMessage(
+            message_id="gmail:pawan-copy",
+            direction="inbound",
+            from_address="inmail-hit-reply@linkedin.com",
+            to_address="shawn.becker@spexture.com",
+            subject="Texas Initiative – Data Infrastructure & Applied AI Engineering",
+            body_text=PAWAN,
+            detected_at="2026-11-30T00:09:20+00:00",
+        ),
+    )
+    record_unmatched_message(
+        conn,
+        UnmatchedMessage(
+            message_id="imap:pawan-1",
+            direction="inbound",
+            from_address="inmail-hit-reply@linkedin.com",
+            to_address="shawn.becker@spexture.com",
+            subject="Texas Initiative – Data Infrastructure & Applied AI Engineering",
+            body_text=PAWAN,
+            detected_at="2026-11-30T00:09:23+00:00",
+        ),
+    )
+    promoted = promote_heuristic_unmatched(conn, output_root=packages)
     assert len(promoted) == 1
-    assert "llm data engineer" in promoted[0]
-    assert len(list_unmatched_messages(conn)) == 1  # Evan still parked
+    key = promoted[0]
     row = conn.execute(
-        "SELECT company, title, source_label FROM job_leads WHERE normalized_key = ?",
-        (promoted[0],),
+        "SELECT company, title, notes, rationale FROM job_leads WHERE normalized_key = ?",
+        (key,),
     ).fetchone()
-    assert "KPG99" in row["company"].upper()
-    assert row["title"] == "LLM Data Engineer"
-    assert row["source_label"] == "linkedin_message"
+    assert row["company"] == COMPANY_TBD_PLACEHOLDER
+    assert row["title"] == "Data Infrastructure & Applied AI Engineering for Pawan"
+    assert "company unconfirmed" in (row["notes"] or "")
+    assert "company_TBD" in (row["rationale"] or "")
+    assert list_unmatched_messages(conn) == []
+    resolved = conn.execute(
+        "SELECT message_id, resolved_job_key FROM unmatched_messages ORDER BY message_id"
+    ).fetchall()
+    assert {r["resolved_job_key"] for r in resolved} == {key}
+    folder = (
+        packages
+        / _safe_filename(COMPANY_TBD_PLACEHOLDER)
+        / _safe_filename("Data Infrastructure & Applied AI Engineering for Pawan")
+    )
+    assert folder.is_dir()
     conn.close()
 
 

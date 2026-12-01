@@ -8,6 +8,12 @@ LLM extraction fallbacks — the hourly ``run_cycle.sh`` still owns those.
 Alerts (macOS notification + optional browser open) fire when this tick newly
 archives an **inbound** lead conversation or parks an unmatched inbound
 message that needs human follow-up.
+
+When those alerts fire, Pending Actions has already been regenerated in
+``run_steps`` (``render_pending_actions.py --no-rescore``), and ``open_ui``
+reloads Shawn's existing Chrome tab so the new cards — boosted to tier 0
+"New message — just in" for ``new_message_priority_hours`` — appear at the
+top of Sort = Task priority without a manual refresh.
 """
 
 from __future__ import annotations

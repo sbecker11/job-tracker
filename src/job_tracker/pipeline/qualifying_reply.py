@@ -72,6 +72,15 @@ _SUBJECT_SPLIT_RE = re.compile(r"\s+[-–—|]\s+|\s*\|\s*")
 _SUBJECT_ROLE_NOUN_RE = re.compile(
     r"\b(?:Engineer|Developer|Architect|Scientist|Analyst|Programmer|Administrator|DBA|SRE)s?\b"
 )
+# Soft-theme subjects often use the discipline noun ("… Applied AI Engineering")
+# rather than the job-title noun ("… Engineer"). Keep the structured heuristic
+# on the stricter list; soft stubs accept either.
+_SUBJECT_SOFT_THEME_RE = re.compile(
+    r"\b(?:Engineers?|Engineering|Developers?|Development|Architects?|Architecture|"
+    r"Scientists?|Analysts?|Programmers?|Administrators?|DBAs?|SREs?|"
+    r"Infrastructure|ML|AI)\b",
+    re.I,
+)
 _SUBJECT_TRAILING_NOISE_RE = re.compile(
     r"(?i)\s+(?:job\s+)?(?:opportunity|opening|position|role)\s*$"
 )
@@ -80,6 +89,10 @@ _SUBJECT_LEADING_NOISE_RE = re.compile(
     r"|^(?i:(?:job\s+)?(?:role|opening|opportunity|position|requirement)\s+(?:for|of)\s+(?:an?\s+)?)"
 )
 _LINKEDIN_FOOTER_MARKERS = ("This email was intended", "Learn why we included", "Unsubscribe:")
+
+# Soft LinkedIn/recruiter pitches with a clear role theme but no end client
+# become stub leads under this exact company placeholder (renamable later).
+COMPANY_TBD_PLACEHOLDER = "company_TBD"
 
 # Signals that engagement type / location / client are already answered.
 # C2C is not on this list: a C2C-only pitch still needs the W2/1099 question.
@@ -220,16 +233,227 @@ def _strip_linkedin_footer(text: str) -> str:
     return text.strip()
 
 
-def _title_from_subject(subject: str) -> str:
-    cleaned = re.sub(r"(?i)^\s*(?:re|fwd?)\s*:\s*", "", subject or "").strip()
-    head = _SUBJECT_SPLIT_RE.split(cleaned, maxsplit=1)[0].strip(" -–—|,")
+def _clean_subject_segment(segment: str) -> str:
+    head = (segment or "").strip(" -–—|,")
     head = _SUBJECT_TRAILING_NOISE_RE.sub("", head).strip()
     for _ in range(2):
         head = _SUBJECT_LEADING_NOISE_RE.sub("", head).strip()
-    head = re.sub(r"\s{2,}", " ", head)
+    return re.sub(r"\s{2,}", " ", head)
+
+
+def _title_from_subject(subject: str) -> str:
+    cleaned = re.sub(r"(?i)^\s*(?:re|fwd?)\s*:\s*", "", subject or "").strip()
+    head = _clean_subject_segment(_SUBJECT_SPLIT_RE.split(cleaned, maxsplit=1)[0])
     if not _SUBJECT_ROLE_NOUN_RE.search(head) or len(head) > 80:
         return ""
     return head
+
+
+_MESSAGE_REPLIED_SUBJECT_RE = re.compile(r"(?i)^\s*message\s+replied\s*:")
+
+
+def _theme_title_from_subject(subject: str) -> str:
+    """Role theme from a soft-pitch subject.
+
+    Unlike `_title_from_subject` (first segment only), prefers the last
+    dash/pipe segment that names a role theme so subjects like
+    ``Texas Initiative – Data Infrastructure & Applied AI Engineering``
+    yield the engineering theme, not the initiative label. LinkedIn
+    ``Message replied: …`` notifications are never soft themes.
+    """
+    raw = subject or ""
+    if _MESSAGE_REPLIED_SUBJECT_RE.match(raw):
+        return ""
+    cleaned = re.sub(r"(?i)^\s*(?:re|fwd?)\s*:\s*", "", raw).strip()
+    if not cleaned:
+        return ""
+    parts = [_clean_subject_segment(p) for p in _SUBJECT_SPLIT_RE.split(cleaned)]
+    candidates = [
+        p for p in parts if p and _SUBJECT_SOFT_THEME_RE.search(p) and 4 <= len(p) <= 120
+    ]
+    if candidates:
+        return candidates[-1]
+    whole = _clean_subject_segment(cleaned)
+    if whole and _SUBJECT_SOFT_THEME_RE.search(whole) and 4 <= len(whole) <= 120:
+        return whole
+    return ""
+
+
+def _title_with_recruiter(theme: str, recruiter_name: str) -> str:
+    """``Data Infrastructure … for Pawan`` when a first name is known."""
+    theme = (theme or "").strip()
+    first = (recruiter_name or "").strip().split()[0] if recruiter_name else ""
+    if not theme:
+        return ""
+    if not first:
+        return theme
+    suffix = f" for {first}"
+    if theme.lower().endswith(suffix.lower()):
+        return theme
+    combined = f"{theme}{suffix}"
+    return combined if len(combined) <= 120 else theme
+
+
+_GREETING_SUBJECT_RE = re.compile(
+    r"(?i)^(hi|hello|hey)\b|^happy\s+\w+|^re:?$|pleasure to connect|"
+    r"^good\s+(morning|afternoon|evening)\b|^just\s+checking\b"
+)
+_ENDCLIENT_TBD_VIA_RE = re.compile(r"(?i)^end[\s\-]?client\s+tbd\s+via\s+(.+)$")
+
+
+def _soft_stub_title(
+    subject: str,
+    recruiter_name: str,
+    *,
+    allow_role_tbd_fallback: bool = False,
+) -> str:
+    """Best-effort title for a company-less LinkedIn pitch.
+
+    Scan path (no fallback): only a clear role-theme subject segment.
+    Parked unmatched (``allow_role_tbd_fallback``): also accept a substantive
+    non-greeting subject, else ``Role TBD`` — so thin ``Re:`` / fluff
+    subjects do not invent scan-time stubs ahead of LLM matching.
+    """
+    if _MESSAGE_REPLIED_SUBJECT_RE.match(subject or ""):
+        return ""
+    theme = _theme_title_from_subject(subject)
+    if theme:
+        return _title_with_recruiter(theme, recruiter_name)
+    if not allow_role_tbd_fallback:
+        return ""
+    cleaned = re.sub(r"(?i)^\s*(?:re|fwd?)\s*:\s*", "", subject or "").strip()
+    cleaned = _clean_subject_segment(cleaned)
+    if (
+        cleaned
+        and len(cleaned) >= 8
+        and len(cleaned) <= 120
+        and not _GREETING_SUBJECT_RE.search(cleaned)
+    ):
+        return _title_with_recruiter(cleaned, recruiter_name)
+    return _title_with_recruiter("Role TBD", recruiter_name) or "Role TBD"
+
+
+def _looks_like_linkedin_pitch(text: str, from_address: str = "") -> bool:
+    """True for LinkedIn InMail / hit-reply traffic (not ordinary email)."""
+    addr = (from_address or "").strip().lower()
+    if "linkedin.com" in addr or addr.endswith("@linkedin.com"):
+        return True
+    blob = (text or "").lower()
+    return "linkedin.com/messaging/thread/" in blob or "linkedin.com/comm/messaging/thread/" in blob
+
+
+def extract_soft_theme_role(
+    text: str,
+    *,
+    subject: str = "",
+    from_address: str = "",
+    allow_role_tbd_fallback: bool = False,
+) -> ExtractedRole | None:
+    """Soft LinkedIn pitch with no recoverable end client → ``company_TBD`` stub.
+
+    Only LinkedIn-shaped pitches (hit-reply / messaging thread URL). Title
+    comes from the subject theme when present, else a substantive subject
+    line. ``Role TBD for <FirstName>`` is only used when
+    ``allow_role_tbd_fallback`` is true (parked unmatched backfill) — the
+    scan path keeps thin messages unmatched for LLM / human review.
+    LinkedIn ``Message replied:`` notifications are never promoted.
+    Structured Position:/agency pitches still go through
+    ``extract_role_heuristic``. Ordinary email stays unmatched.
+    """
+    if _MESSAGE_REPLIED_SUBJECT_RE.match(subject or ""):
+        return None
+    if not _looks_like_linkedin_pitch(text, from_address):
+        return None
+    if extract_role_heuristic(text, subject=subject) is not None:
+        return None
+    gaps = detect_pitch_gaps(text or "", subject=subject)
+    if not gaps.needs_end_client:
+        return None
+    name = extract_linkedin_sender_name(text or "")
+    title = _soft_stub_title(
+        subject, name, allow_role_tbd_fallback=allow_role_tbd_fallback
+    )
+    if not title or len(title) < 4:
+        return None
+    snippet = _strip_linkedin_footer((text or "").replace("\r\n", "\n").replace("\r", "\n"))
+    return ExtractedRole(
+        company=COMPANY_TBD_PLACEHOLDER,
+        title=title,
+        source="linkedin_soft_theme",
+        confidence=0.55,
+        snippet=snippet[:8000],
+    )
+
+
+def relabel_endclient_tbd_via_leads(
+    conn: sqlite3.Connection,
+    *,
+    output_root=None,
+    terminal_statuses: frozenset[str] | None = None,
+) -> list[str]:
+    """Relabel active ``End-client TBD via <name>`` leads to ``company_TBD``.
+
+    Keeps ``normalized_key`` (historical CRM identity) but sets display
+    ``company`` to the exact placeholder and uniquifies bare ``Role TBD``
+    titles with the recruiter first name so package folders don't collide.
+    Returns the relabeled job keys.
+    """
+    closed = terminal_statuses or frozenset(
+        {"skipped", "rejected", "unavailable", "hired", "accepted", "started"}
+    )
+    rows = conn.execute(
+        "SELECT normalized_key, company, title, status FROM job_leads "
+        "WHERE ifnull(deleted_at, '') = ''"
+    ).fetchall()
+    relabeled: list[str] = []
+    for row in rows:
+        if (row["status"] or "") in closed:
+            continue
+        company = row["company"] or ""
+        m = _ENDCLIENT_TBD_VIA_RE.match(company.strip())
+        if not m:
+            continue
+        recruiter = m.group(1).strip()
+        title = (row["title"] or "").strip() or "Role TBD"
+        if title.lower() in {"role tbd", "opportunity (details pending)"}:
+            title = _title_with_recruiter("Role TBD", recruiter) or "Role TBD"
+        elif recruiter and recruiter.split()[0].lower() not in title.lower():
+            # Keep a real role title; append recruiter only when missing.
+            titled = _title_with_recruiter(title, recruiter)
+            if titled:
+                title = titled
+        conn.execute(
+            "UPDATE job_leads SET company = ?, title = ? WHERE normalized_key = ?",
+            (COMPANY_TBD_PLACEHOLDER, title, row["normalized_key"]),
+        )
+        try:
+            store.append_lead_note(
+                conn,
+                row["normalized_key"],
+                f"company unconfirmed (relabeled from {company!r} → company_TBD)",
+            )
+        except ValueError:
+            pass
+        _ensure_stub_package_folder(
+            company=COMPANY_TBD_PLACEHOLDER,
+            title=title,
+            output_root=output_root,
+        )
+        relabeled.append(row["normalized_key"])
+    if relabeled:
+        conn.commit()
+    return relabeled
+
+
+def backfill_company_tbd_stubs(
+    conn: sqlite3.Connection,
+    *,
+    output_root=None,
+) -> dict[str, list[str]]:
+    """Promote open company-less unmatched + relabel active End-client TBD via leads."""
+    promoted = promote_heuristic_unmatched(conn, output_root=output_root)
+    relabeled = relabel_endclient_tbd_via_leads(conn, output_root=output_root)
+    return {"promoted": promoted, "relabeled": relabeled}
 
 
 def extract_role_heuristic(text: str, *, subject: str = "") -> ExtractedRole | None:
@@ -610,19 +834,47 @@ def _draft_screen_first_body(*, greeting: str, interest: str, gaps: PitchGaps) -
     )
 
 
-def promote_heuristic_unmatched(conn: sqlite3.Connection) -> list[str]:
-    """Backfill: unmatched InMails with clear Position+company → stub lead + resolve.
+def promote_heuristic_unmatched(
+    conn: sqlite3.Connection,
+    *,
+    output_root=None,
+) -> list[str]:
+    """Backfill: unmatched InMails with a recoverable role → stub lead + resolve.
 
-    Called from pending-actions render so parked Madhvendra-class pitches
-    don't wait for the next scan cycle. Returns promoted job_keys.
+    Covers structured Position+company pitches and soft theme-only pitches
+    (company placeholder ``company_TBD``). Called from pending-actions
+    render so parked pitches don't wait for the next scan cycle. Returns
+    promoted job_keys.
     """
     promoted: list[str] = []
     for row in store.list_unmatched_messages(conn):
-        role = extract_role_heuristic(row["body_text"] or "", subject=row["subject"] or "")
+        body = row["body_text"] or ""
+        subject = row["subject"] or ""
+        role = extract_role_heuristic(body, subject=subject) or extract_soft_theme_role(
+            body,
+            subject=subject,
+            from_address=row["from_address"] or "",
+            allow_role_tbd_fallback=True,
+        )
         if role is None:
             continue
-        promoted.append(promote_unmatched_row(conn, row, role))
+        promoted.append(promote_unmatched_row(conn, row, role, output_root=output_root))
     return promoted
+
+
+def _ensure_stub_package_folder(
+    *,
+    company: str,
+    title: str,
+    output_root=None,
+):
+    """Create ``~/Desktop/Resumes/2026/<Company>/<Role>/`` so Find JD links work."""
+    from pathlib import Path
+
+    from job_tracker.pipeline.llm_apply import DEFAULT_OUTPUT_ROOT, _job_folder
+
+    root = Path(output_root) if output_root is not None else DEFAULT_OUTPUT_ROOT
+    return _job_folder(root, company=company, title=title)
 
 
 def promote_unmatched_row(
@@ -631,6 +883,7 @@ def promote_unmatched_row(
     role: ExtractedRole,
     *,
     job_key: str | None = None,
+    output_root=None,
 ) -> str:
     """Attach one parked unmatched message to a lead and resolve it.
 
@@ -641,17 +894,31 @@ def promote_unmatched_row(
     A heuristic role's snippet is already the JD slice of the body; an LLM
     role's excerpt is too short to score, so the whole InMail is used. The
     lead is dated by when the message was parked, not now, so the 21-day
-    stale rule sees the real age of the pitch.
+    stale rule sees the real age of the pitch. Soft ``company_TBD`` stubs
+    also get an empty package folder so Find JD can link it.
     """
     body = row["body_text"] or ""
+    created_new = False
     if job_key is None:
         existing = store.find_matching_job(conn, role.company, role.title)
         job_key = existing.normalized_key if existing else None
     if job_key is None:
-        heuristic_slice = role.snippet if role.source == "linkedin_heuristic" else ""
+        heuristic_slice = (
+            role.snippet
+            if role.source in ("linkedin_heuristic", "linkedin_soft_theme")
+            else ""
+        )
         jd_text = (heuristic_slice or _strip_linkedin_footer(body)).strip()
         score = score_jd(jd_text) if jd_text else None
         seen = row["detected_at"] or store.utc_now_iso()
+        rationale = list(score.rationale) if score else [
+            f"Promoted from unmatched LinkedIn pitch ({role.source})"
+        ]
+        if role.company == COMPANY_TBD_PLACEHOLDER:
+            rationale = [
+                "Soft pitch stub: company placeholder company_TBD (unconfirmed; rename when end client is known)",
+                *rationale,
+            ]
         lead = JobLead(
             company=role.company,
             title=role.title,
@@ -664,14 +931,35 @@ def promote_unmatched_row(
             match_pct=score.match_pct if score else 0.0,
             matched_skills=list(score.matched_skills) if score else [],
             verdict=score.verdict if score else "review",
-            rationale=list(score.rationale) if score else [
-                f"Promoted from unmatched LinkedIn pitch ({role.source})"
-            ],
+            rationale=rationale,
             first_seen=seen,
             last_seen=seen,
         )
         store.upsert_lead(conn, lead)
         job_key = lead.normalized_key
+        created_new = True
+        if role.company == COMPANY_TBD_PLACEHOLDER:
+            try:
+                store.append_lead_note(
+                    conn,
+                    job_key,
+                    "company unconfirmed (placeholder company_TBD)",
+                    when=seen,
+                )
+            except ValueError:
+                pass
+
+    job_row = conn.execute(
+        "SELECT company, title FROM job_leads WHERE normalized_key = ?", (job_key,)
+    ).fetchone()
+    if job_row is not None and (
+        created_new or (job_row["company"] or "") == COMPANY_TBD_PLACEHOLDER
+    ):
+        _ensure_stub_package_folder(
+            company=job_row["company"],
+            title=job_row["title"],
+            output_root=output_root,
+        )
 
     sig = parse_signature(body)
     store.resolve_unmatched_message(

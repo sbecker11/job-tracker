@@ -965,6 +965,10 @@ th.num {
   text-transform: uppercase;
 }
 
+.today-tier-heading.today-tier-0 {
+  color: var(--accent, #6cb6ff);
+}
+
 .today-tier-heading.today-tier-1 {
   color: var(--danger);
 }
