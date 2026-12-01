@@ -21,7 +21,6 @@ export type FindMailHit = {
   company_folder_path?: string
   folder_display?: string
   reveal_url?: string
-  hostinger_url: string
   lead_href: string
 }
 
@@ -169,11 +168,6 @@ function HitList({
                       title="Jump to this lead in the list below"
                     >
                       Open lead{statusNote}
-                    </a>
-                  ) : null}
-                  {hit.hostinger_url ? (
-                    <a className="btn link" href={hit.hostinger_url} target="_blank" rel="noreferrer">
-                      Open in Hostinger
                     </a>
                   ) : null}
                 </p>
