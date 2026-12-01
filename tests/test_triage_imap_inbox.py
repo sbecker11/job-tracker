@@ -468,6 +468,41 @@ def test_triage_imap_gone_uid_skipped_without_retry_list(monkeypatch, mock_imap,
     assert mock_imap.moves == [{"uid": "good", "from": "INBOX", "to": "INBOX.JobTracker.SKIP"}]
 
 
+def test_triage_imap_gone_during_file_keeps_triage_and_skips_retry(
+    monkeypatch, mock_imap, tmp_path: Path, capsys
+):
+    """Fetch+triage succeed, but IMAP source is gone at move time → [GONE], not errored."""
+    db = tmp_path / "leads.db"
+    monkeypatch.setattr(imap_cli, "list_message_uids", lambda *a, **k: ["vanished"])
+    monkeypatch.setattr(imap_cli, "fetch_message", lambda *a, **k: _msg("imap:<vanished>"))
+    monkeypatch.setattr(
+        imap_cli,
+        "triage_message",
+        lambda *a, **k: _result(outcome=SKIP, mid="imap:<vanished>", roles=[]),
+    )
+
+    def boom_move(conn, uid, *, from_folder, to_folder):
+        raise imap_cli.ImapMessageGoneError(f"IMAP uid={uid} gone before copy from {from_folder!r}")
+
+    monkeypatch.setattr(imap_cli, "move_message", boom_move)
+
+    rc = imap_main(["--db", str(db), "--force"])
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "[GONE]" in err
+    assert "triage stored" in err
+    assert "errored" not in err
+
+    conn = connect(db)
+    row = conn.execute(
+        "SELECT outcome FROM processed_messages WHERE message_id = ?",
+        ("imap:<vanished>",),
+    ).fetchone()
+    conn.close()
+    assert row is not None
+    assert row["outcome"] == SKIP
+
+
 def test_personal_mailbox_and_newer_than_are_recognized(monkeypatch, mock_imap, tmp_path: Path):
     """Regression: run_cycle.sh passed these flags and argparse exited 2, HALTing the schedule."""
     monkeypatch.setattr(imap_cli, "list_message_uids", lambda *a, **k: [])
