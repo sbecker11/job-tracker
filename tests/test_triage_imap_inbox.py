@@ -446,6 +446,28 @@ def test_triage_imap_error_continues(monkeypatch, mock_imap, tmp_path: Path, cap
     assert "errored" in err
 
 
+def test_triage_imap_gone_uid_skipped_without_retry_list(monkeypatch, mock_imap, tmp_path: Path, capsys):
+    """Regression: Invalid messageset / already-expunged UIDs must not join the
+    forever-retry errored list (Check Inbox Now / triage_imap_now noise)."""
+    monkeypatch.setattr(imap_cli, "list_message_uids", lambda *a, **k: ["gone", "good"])
+
+    def fetch(conn, uid, *, folder):
+        if uid == "gone":
+            raise imap_cli.ImapMessageGoneError("IMAP uid=gone no longer in 'INBOX'")
+        return _msg("imap:<good>")
+
+    monkeypatch.setattr(imap_cli, "fetch_message", fetch)
+    monkeypatch.setattr(imap_cli, "triage_message", lambda *a, **k: _result(outcome=SKIP, mid="imap:<good>", roles=[]))
+
+    rc = imap_main(["--db", str(tmp_path / "leads.db"), "--force"])
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "[GONE]" in err
+    assert "already gone" in err
+    assert "errored" not in err
+    assert mock_imap.moves == [{"uid": "good", "from": "INBOX", "to": "INBOX.JobTracker.SKIP"}]
+
+
 def test_personal_mailbox_and_newer_than_are_recognized(monkeypatch, mock_imap, tmp_path: Path):
     """Regression: run_cycle.sh passed these flags and argparse exited 2, HALTing the schedule."""
     monkeypatch.setattr(imap_cli, "list_message_uids", lambda *a, **k: [])

@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
+import imaplib
+
 import pytest
 
-from job_tracker.email.imap_reader import ImapAccount, imap_since_criteria, parse_rfc822_message
+from job_tracker.email.imap_reader import (
+    ImapAccount,
+    ImapMessageGoneError,
+    fetch_message,
+    imap_since_criteria,
+    list_message_uids,
+    move_message,
+    parse_rfc822_message,
+)
 
 
 def test_imap_account_from_env_reads_prefixed_vars(monkeypatch):
@@ -116,3 +126,103 @@ def test_parse_rfc822_message_never_collides_with_gmail_hex_ids():
     the shared `processed_messages`/`job_conversations` tables."""
     message = parse_rfc822_message(_RAW_PLAIN_MESSAGE, uid="1", folder="INBOX")
     assert message.id.startswith("imap:")
+
+
+class _FakeImap:
+    """Minimal IMAP stub that records UID vs sequence-number commands."""
+
+    def __init__(self, *, uids=b"5 6 7", fetch_payload=_RAW_PLAIN_MESSAGE, fetch_error=None):
+        self.uids = uids
+        self.fetch_payload = fetch_payload
+        self.fetch_error = fetch_error
+        self.calls: list[tuple] = []
+
+    def select(self, folder):
+        self.calls.append(("select", folder))
+        return "OK", [b"3"]
+
+    def search(self, *args):
+        self.calls.append(("search", args))
+        raise AssertionError("sequence-number SEARCH must not be used")
+
+    def fetch(self, *args):
+        self.calls.append(("fetch", args))
+        raise AssertionError("sequence-number FETCH must not be used")
+
+    def copy(self, *args):
+        self.calls.append(("copy", args))
+        raise AssertionError("sequence-number COPY must not be used")
+
+    def store(self, *args):
+        self.calls.append(("store", args))
+        raise AssertionError("sequence-number STORE must not be used")
+
+    def uid(self, command, *args):
+        command = command.upper()
+        self.calls.append(("uid", command, args))
+        if command == "SEARCH":
+            return "OK", [self.uids]
+        if command == "FETCH":
+            if self.fetch_error is not None:
+                raise self.fetch_error
+            if self.fetch_payload is None:
+                return "OK", [None]
+            return "OK", [(b"1 (UID 5 RFC822 {n}", self.fetch_payload)]
+        if command == "COPY":
+            return "OK", [None]
+        if command == "STORE":
+            return "OK", [None]
+        raise AssertionError(f"unexpected UID command {command}")
+
+    def create(self, folder):
+        self.calls.append(("create", folder))
+        return "OK", [b"Completed"]
+
+    def expunge(self):
+        self.calls.append(("expunge",))
+        return "OK", [None]
+
+
+def test_list_message_uids_uses_uid_search_not_sequence_search():
+    conn = _FakeImap(uids=b"101 102 103")
+    assert list_message_uids(conn, folder="INBOX", criteria="ALL") == ["101", "102", "103"]
+    assert any(c[0] == "uid" and c[1] == "SEARCH" for c in conn.calls)
+    assert not any(c[0] == "search" for c in conn.calls)
+
+
+def test_list_message_uids_drops_zero_and_applies_limit():
+    conn = _FakeImap(uids=b"0 10 11 12")
+    assert list_message_uids(conn, limit=2) == ["11", "12"]
+
+
+def test_fetch_message_uses_uid_fetch():
+    conn = _FakeImap()
+    message = fetch_message(conn, "5", folder="INBOX")
+    assert message.from_address == "cole@crbworkforce.com"
+    assert any(c[0] == "uid" and c[1] == "FETCH" and c[2][0] == "5" for c in conn.calls)
+    assert not any(c[0] == "fetch" for c in conn.calls)
+
+
+def test_fetch_message_invalid_messageset_is_gone_not_retryable():
+    conn = _FakeImap(
+        fetch_error=imaplib.IMAP4.error(
+            "FETCH command error: BAD [b'Error in IMAP command FETCH: Invalid messageset (0.001 + 0.000 secs).']"
+        )
+    )
+    with pytest.raises(ImapMessageGoneError, match="uid=5"):
+        fetch_message(conn, "5", folder="INBOX")
+
+
+def test_fetch_message_empty_uid_fetch_is_gone():
+    conn = _FakeImap(fetch_payload=None)
+    with pytest.raises(ImapMessageGoneError, match="no longer"):
+        fetch_message(conn, "99", folder="INBOX")
+
+
+def test_move_message_uses_uid_copy_and_store():
+    conn = _FakeImap()
+    move_message(conn, "5", from_folder="INBOX", to_folder="INBOX.JobTracker.SKIP")
+    assert any(c[0] == "uid" and c[1] == "COPY" and c[2][0] == "5" for c in conn.calls)
+    assert any(c[0] == "uid" and c[1] == "STORE" and c[2][0] == "5" for c in conn.calls)
+    assert ("expunge",) in conn.calls
+    assert not any(c[0] in {"copy", "store", "fetch", "search"} for c in conn.calls)
