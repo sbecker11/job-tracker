@@ -66,6 +66,7 @@ from job_tracker.cli.scan_communications import (
 )
 from job_tracker.email.imap_reader import (
     ImapAccount,
+    ImapMessageGoneError,
     connect,
     ensure_folder,
     fetch_message,
@@ -474,6 +475,7 @@ def main(argv: list[str] | None = None) -> int:
     skipped_platform_noise = 0
     linked_to_existing_count = 0
     errored_uids: list[str] = []
+    gone_uids: list[str] = []
     stopped_for_wall_budget = False
     batch_started_at = time.monotonic()
 
@@ -485,6 +487,9 @@ def main(argv: list[str] | None = None) -> int:
         # Dual bound: UID list is already capped by inbox_batch_message_cap;
         # wall budget stops mid-list cleanly so a heavy LLM batch does not trip
         # recruiting-automation's hard step_stall_kill (HALT).
+        # Snapshot is UID-based (see imap_reader.list_message_uids) so moves/
+        # EXPUNGE mid-loop do not invalidate later ids the way sequence
+        # numbers would.
         for uid in uids:
             if args.inbox_batch_wall_budget_secs is not None:
                 elapsed = time.monotonic() - batch_started_at
@@ -499,6 +504,12 @@ def main(argv: list[str] | None = None) -> int:
                     break
             try:
                 message = fetch_message(imap_conn, uid, folder=args.folder)
+            except ImapMessageGoneError as exc:
+                # Already expunged/moved (often by a concurrent tick). Do not
+                # put these on the forever-retry errored list.
+                print(f"\n[GONE] uid={uid}: {exc} — skipping", file=sys.stderr)
+                gone_uids.append(uid)
+                continue
             except Exception as exc:
                 print(f"\n[ERROR] uid={uid}: {exc!r} — skipping, will retry next run", file=sys.stderr)
                 errored_uids.append(uid)
@@ -558,6 +569,9 @@ def main(argv: list[str] | None = None) -> int:
                         dry_run=args.dry_run,
                         file_mail=file_mail,
                     )
+                except ImapMessageGoneError as exc:
+                    print(f"\n[GONE] uid={uid}: {exc} — skipping", file=sys.stderr)
+                    gone_uids.append(uid)
                 except Exception as exc:
                     print(f"\n[ERROR] {message.id}: {exc!r} — skipping, will retry next run", file=sys.stderr)
                     errored_uids.append(uid)
@@ -605,6 +619,10 @@ def main(argv: list[str] | None = None) -> int:
                     conn=conn,
                     rejection_cooldown_days=args.rejection_cooldown_days,
                 )
+            except ImapMessageGoneError as exc:
+                print(f"\n[GONE] uid={uid}: {exc} — skipping", file=sys.stderr)
+                gone_uids.append(uid)
+                continue
             except Exception as exc:
                 print(f"\n[ERROR] {message.id}: {exc!r} — skipping, will retry next run", file=sys.stderr)
                 errored_uids.append(uid)
@@ -691,9 +709,13 @@ def main(argv: list[str] | None = None) -> int:
                     advance_status(conn, key, "skipped")
 
             target_folder = _OUTCOME_FOLDERS[result.outcome]
-            _file_message(
-                imap_conn, uid, source_folder=args.folder, to_folder=target_folder, file_mail=file_mail
-            )
+            try:
+                _file_message(
+                    imap_conn, uid, source_folder=args.folder, to_folder=target_folder, file_mail=file_mail
+                )
+            except ImapMessageGoneError as exc:
+                print(f"\n[GONE] uid={uid}: {exc} — triage stored; IMAP source already gone", file=sys.stderr)
+                gone_uids.append(uid)
             record_message_processed(
                 conn,
                 message.id,
@@ -730,6 +752,11 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"\n(linked {linked_to_existing_count} message(s) to an existing tracked lead via thread/contact "
             "match — recorded as a conversation, not re-triaged)",
+            file=sys.stderr,
+        )
+    if gone_uids:
+        print(
+            f"\n({len(gone_uids)} message(s) already gone from IMAP — skipped, not retried): {', '.join(gone_uids)}",
             file=sys.stderr,
         )
     if errored_uids:

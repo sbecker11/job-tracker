@@ -53,6 +53,15 @@ _IMAP_MONTHS = (
 )
 
 
+class ImapMessageGoneError(RuntimeError):
+    """UID is no longer fetchable in the selected mailbox.
+
+    Raised when UID FETCH fails because the message was already expunged/moved
+    (or the server rejects the set as invalid). Callers should skip the UID
+    without treating it as a transient triage error that must be retried forever.
+    """
+
+
 @dataclass
 class ImapAccount:
     host: str
@@ -175,24 +184,59 @@ def parse_rfc822_message(raw_bytes: bytes, *, uid: str, folder: str = "INBOX") -
 def list_message_uids(
     conn: imaplib.IMAP4_SSL, *, folder: str = "INBOX", criteria: str = "ALL", limit: int | None = None
 ) -> list[str]:
+    """Return stable IMAP UIDs for `criteria` (not sequence numbers).
+
+    Must stay paired with UID FETCH / UID COPY / UID STORE. Plain SEARCH+FETCH
+    uses sequence numbers that renumber after every EXPUNGE — which is exactly
+    what `move_message` does — and produces Hostinger/Dovecot
+    ``Invalid messageset`` errors on later UIDs in the same run.
+    """
     status, _ = conn.select(folder)
     if status != "OK":
         raise RuntimeError(f"Failed to select IMAP folder {folder!r}")
-    status, data = conn.search(None, criteria)
+    # uid('SEARCH', None, criteria): None is skipped by imaplib._command, so
+    # this sends `UID SEARCH <criteria>` (same charset=None pattern as search()).
+    status, data = conn.uid("SEARCH", None, criteria)
     if status != "OK" or not data or data[0] is None:
         return []
-    uids = [u.decode() for u in data[0].split()]
+    uids = [u.decode() if isinstance(u, (bytes, bytearray)) else str(u) for u in data[0].split()]
+    uids = [u for u in uids if u and u != "0"]
     if limit:
         uids = uids[-limit:]
     return uids
 
 
+def _fetch_raw_bytes(data) -> bytes | None:
+    """Pull RFC822 bytes out of a UID FETCH response, or None if the UID is gone."""
+    if not data:
+        return None
+    for item in data:
+        if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], (bytes, bytearray)):
+            return bytes(item[1])
+    return None
+
+
+def _is_invalid_messageset(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return "invalid messageset" in text or "invalid message set" in text
+
+
 def fetch_message(conn: imaplib.IMAP4_SSL, uid: str, *, folder: str = "INBOX") -> EmailMessage:
-    status, data = conn.fetch(uid, "(RFC822)")
-    if status != "OK" or not data or data[0] is None:
-        raise RuntimeError(f"Failed to fetch IMAP message uid={uid} in {folder!r}")
-    raw_bytes = data[0][1]
-    return parse_rfc822_message(raw_bytes, uid=uid, folder=folder)
+    """UID FETCH one message. Raises ImapMessageGoneError when the UID is absent."""
+    if not uid or uid == "0":
+        raise ImapMessageGoneError(f"IMAP uid={uid!r} is not a valid messageset in {folder!r}")
+    try:
+        status, data = conn.uid("FETCH", uid, "(RFC822)")
+    except imaplib.IMAP4.error as exc:
+        if _is_invalid_messageset(exc):
+            raise ImapMessageGoneError(
+                f"IMAP uid={uid} gone or invalid in {folder!r}: {exc}"
+            ) from exc
+        raise
+    raw_bytes = _fetch_raw_bytes(data) if status == "OK" else None
+    if raw_bytes is None:
+        raise ImapMessageGoneError(f"IMAP uid={uid} no longer in {folder!r} (fetch empty)")
+    return parse_rfc822_message(raw_bytes, uid=str(uid), folder=folder)
 
 
 def fetch_messages(
@@ -225,11 +269,34 @@ def ensure_folder(conn: imaplib.IMAP4_SSL, folder: str) -> None:
 def move_message(conn: imaplib.IMAP4_SSL, uid: str, *, from_folder: str, to_folder: str) -> None:
     """Move a message to another folder — the IMAP equivalent of
     `gmail_writer.label_and_archive`'s label+archive (folder membership
-    instead of label ids; leaving INBOX instead of removing the INBOX label)."""
-    conn.select(from_folder)
+    instead of label ids; leaving INBOX instead of removing the INBOX label).
+
+    Uses UID COPY / UID STORE so sequence-number renumbering after EXPUNGE
+    cannot invalidate other UIDs still queued in the same triage run.
+    """
+    if not uid or uid == "0":
+        raise ImapMessageGoneError(f"IMAP uid={uid!r} is not a valid messageset in {from_folder!r}")
+    status, _ = conn.select(from_folder)
+    if status != "OK":
+        raise RuntimeError(f"Failed to select IMAP folder {from_folder!r}")
     ensure_folder(conn, to_folder)
-    copy_status, _ = conn.copy(uid, to_folder)
+    try:
+        copy_status, _ = conn.uid("COPY", uid, to_folder)
+    except imaplib.IMAP4.error as exc:
+        if _is_invalid_messageset(exc):
+            raise ImapMessageGoneError(
+                f"IMAP uid={uid} gone before copy from {from_folder!r}: {exc}"
+            ) from exc
+        raise
     if copy_status != "OK":
         raise RuntimeError(f"Failed to copy uid={uid} from {from_folder!r} to {to_folder!r}")
-    conn.store(uid, "+FLAGS", "\\Deleted")
+    try:
+        store_status, _ = conn.uid("STORE", uid, "+FLAGS", r"(\Deleted)")
+    except imaplib.IMAP4.error as exc:
+        if _is_invalid_messageset(exc):
+            # Copied successfully; source UID already gone — treat as moved.
+            return
+        raise
+    if store_status != "OK":
+        raise RuntimeError(f"Failed to mark uid={uid} deleted in {from_folder!r}")
     conn.expunge()
