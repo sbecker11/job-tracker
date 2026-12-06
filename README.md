@@ -24,7 +24,7 @@ pip install -r requirements.txt
 pip install -e ".[dev]"
 
 # Unlock .env — see docs/SECRETS.md (key: ~/.git-crypt-keys/job-tracker.key)
-# Prefer shared CURSOR_API_KEY in ../.env when possible
+# Prefer the shared LLM key (ANTHROPIC_API_KEY by default) in ../.env when possible
 ```
 
 ### Gmail (one-time)

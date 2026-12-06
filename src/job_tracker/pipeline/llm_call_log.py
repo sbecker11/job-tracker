@@ -1,8 +1,9 @@
-"""Append one line per Anthropic API call to the workspace-wide call log.
+"""Append one line per LLM call (Anthropic API or Cursor Grok) to the workspace-wide call log.
 
 `<workspace root>/var/llm-calls.jsonl` (gitignored), shared with
 `comms-migration`'s classifier, so `spend_report` can total real spend per
-month and compare it with Anthropic's bills. The per-lead
+month and compare it with Anthropic's bills, and `llm_provider` can enforce
+the daily call cap. The per-lead
 `llm_eval_cost_usd` column keeps only the latest evaluation and misses every
 other kind of call. `LLM_CALL_LOG` overrides the path.
 """
@@ -14,16 +15,13 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
+from job_tracker.pipeline import llm_provider
+
 SOURCE = "job-tracker"
 
 
 def log_path() -> Path:
-    override = os.environ.get("LLM_CALL_LOG")
-    if override:
-        return Path(override)
-    root = os.environ.get("RECRUITING_AUTOMATION_WORKSPACE_ROOT")
-    workspace = Path(root) if root else Path(__file__).resolve().parents[4]
-    return workspace / "var" / "llm-calls.jsonl"
+    return llm_provider.call_log_path()
 
 
 def log_call(*, step: str, model: str, input_tokens: int, output_tokens: int, cost_usd: float | None) -> None:

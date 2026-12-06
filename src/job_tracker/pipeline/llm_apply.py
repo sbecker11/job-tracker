@@ -37,12 +37,12 @@ from job_tracker.pipeline.letter_style import (
     looks_like_signature_line,
 )
 from job_tracker.pipeline.llm_call_log import log_call
-from job_tracker.pipeline.cursor_llm import GROK_HIGH_FAST
+from job_tracker.pipeline import llm_provider
 from job_tracker.scoring.scorer import DealbreakerHit, ScoreResult, score_jd, should_run_llm_review
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = os.environ.get("JOB_TRACKER_APPLY_MODEL", GROK_HIGH_FAST)
+DEFAULT_MODEL = os.environ.get("JOB_TRACKER_APPLY_MODEL") or llm_provider.default_model("apply")
 
 
 _CANDIDATE_PROFILE_PATH = Path(
@@ -279,12 +279,7 @@ _ANTHROPIC_TIMEOUT_S = 120.0
 
 
 def _client():
-    from job_tracker.pipeline.cursor_llm import CursorLLMError, CursorMessages
-
-    try:
-        return CursorMessages(timeout_s=_ANTHROPIC_TIMEOUT_S)
-    except CursorLLMError as exc:
-        raise LLMApplyError(str(exc)) from exc
+    return llm_provider.client(timeout_s=_ANTHROPIC_TIMEOUT_S, error_cls=LLMApplyError)
 
 
 def _parse_json_object(raw: str) -> dict:

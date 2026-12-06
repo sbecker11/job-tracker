@@ -109,4 +109,6 @@ def _log_env_key_source(key: str) -> None:
     print(f"[job_tracker] {key}: loaded from {source} ({len(value)} chars).")
 
 
-_log_env_key_source("CURSOR_API_KEY")
+from job_tracker.pipeline.llm_provider import key_env as _llm_key_env  # noqa: E402
+
+_log_env_key_source(_llm_key_env())
