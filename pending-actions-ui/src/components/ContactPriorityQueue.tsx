@@ -235,8 +235,14 @@ const NO_DECLINE_REASONS: DeclineReason[] = []
 const CLOSING_STATUSES = new Set(['skipped', 'rejected', 'deleted', 'unavailable'])
 
 function reopenUrl(item: ContactPriorityItem): string | null {
-  if (!item.postDecline || !item.normalizedKey) return null
-  return leadStatusUrl(item.normalizedKey, 'pursued', 'Reopened after recruiter replied to decline')
+  if (!item.normalizedKey) return null
+  if (item.postDecline) {
+    return leadStatusUrl(item.normalizedKey, 'pursued', 'Reopened after recruiter replied to decline')
+  }
+  if (item.afterSkip) {
+    return leadStatusUrl(item.normalizedKey, 'pursued', 'Reopened after a recruiter wrote on a skipped lead')
+  }
+  return null
 }
 
 // Memoized: this list can run to hundreds of rows, and App re-renders every
@@ -578,6 +584,10 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
                   {item.postDecline && item.termsChanged && (
                     <span className="pkg-chip terms-changed">Terms may have changed</span>
                   )}
+                  {item.afterSkip && (
+                    <span className="pkg-chip declined">Skipped lead — new message</span>
+                  )}
+                  {item.lowMatch && <span className="pkg-chip missing">Low match</span>}
                   {item.resumeRequested && item.stage === 'decide_apply' && (
                     <span className="pkg-chip missing">Recruiter asked for résumé</span>
                   )}

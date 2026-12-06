@@ -36,6 +36,7 @@ import time
 from pathlib import Path
 
 from job_tracker.pipeline.llm_apply import DEFAULT_MODEL, DEFAULT_OUTPUT_ROOT, generate_two_tier_package
+from job_tracker.pipeline.pending_workflow import skip_on_pass_verdict
 from job_tracker.pipeline.store import (
     DEFAULT_DB_PATH,
     DEFAULT_REJECTION_COOLDOWN_DAYS,
@@ -150,11 +151,14 @@ def main(argv: list[str] | None = None) -> int:
 
         evaluation = result.evaluation
         update_llm_evaluation(conn, lead["normalized_key"], evaluation)
+        kept_open = False
 
         if result.resume_path is not None:
             advance_status(conn, lead["normalized_key"], "package_generated")
         elif evaluation.verdict == "pass":
-            advance_status(conn, lead["normalized_key"], "skipped")
+            # LIFE-8: a lead with an unanswered personal recruiter message
+            # keeps its status and stays in Clarify, marked as a low match.
+            kept_open = not skip_on_pass_verdict(conn, lead["normalized_key"])
         # "review" verdicts deliberately stay at "new" — a human decision,
         # not something this sweep infers (same rule triage_recruiter_inbox
         # applies after its own generate_two_tier_package call).
@@ -164,7 +168,8 @@ def main(argv: list[str] | None = None) -> int:
         total_input_tokens += evaluation.metrics.input_tokens if evaluation.metrics else 0
         total_output_tokens += evaluation.metrics.output_tokens if evaluation.metrics else 0
         cost_str = f"${cost:.4f}" if cost is not None else "n/a"
-        print(f"{evaluation.verdict.upper()} ({evaluation.match_pct:.0f}%, {elapsed:.1f}s, {cost_str})")
+        kept_str = " — kept open: a recruiter's personal message is unanswered" if kept_open else ""
+        print(f"{evaluation.verdict.upper()} ({evaluation.match_pct:.0f}%, {elapsed:.1f}s, {cost_str}){kept_str}")
 
         if evaluation.verdict == "pursue":
             pursue.append(label)

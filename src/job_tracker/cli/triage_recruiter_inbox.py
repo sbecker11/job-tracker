@@ -109,6 +109,7 @@ from job_tracker.pipeline.llm_extract import DEFAULT_MODEL as DEFAULT_LLM_EXTRAC
 from job_tracker.pipeline.llm_interview import extract_interview_details_llm
 from job_tracker.pipeline.contact_intake import record_message_contact
 from job_tracker.pipeline.models import JobConversation
+from job_tracker.pipeline.pending_workflow import skip_on_pass_verdict
 from job_tracker.pipeline.post_application import (
     PostApplicationLabel,
     apply_post_application_signal,
@@ -691,7 +692,10 @@ def main(argv: list[str] | None = None) -> int:
                 elif role_verdict == "pursue":
                     advance_status(conn, key, "pursued")
                 elif role_verdict == "pass":
-                    advance_status(conn, key, "skipped")
+                    # LIFE-8: a lead with an unanswered personal recruiter
+                    # message keeps its status and stays in Clarify.
+                    if not skip_on_pass_verdict(conn, key):
+                        print("    kept open as a low match: a recruiter's personal message is unanswered")
 
             label_id = outcome_label_ids[result.outcome]
             stale_label_ids = [lid for outcome, lid in outcome_label_ids.items() if outcome != result.outcome]
