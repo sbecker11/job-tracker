@@ -16,6 +16,7 @@ import importlib.util
 
 from job_tracker.cli.import_linkedin_export import main
 from job_tracker.pipeline import db_lock
+from job_tracker.pipeline.conversations import fill_inferred_reply
 from job_tracker.pipeline.linkedin_export import (
     EXPORT_ID_PREFIX,
     ExportFormatError,
@@ -314,6 +315,21 @@ def test_real_reply_replaces_the_inferred_reply(conn):
     # Both notices were already on the lead, so no inbound row is added.
     assert [r["message_id"] for r in rows(conn) if r["direction"] == "inbound"] == ["n1", "n2"]
     assert waiting(conn) is None
+
+
+def test_inferred_reply_with_pasted_text_is_still_replaced_not_doubled(conn):
+    # CONV-4 lets the page paste text onto the inferred row; that row keeps its
+    # guessed time, so the real message must replace it, not sit beside it.
+    add_notice(conn, "n1", THREAD_A, PITCH, "2026-11-02T15:02:00+00:00")
+    add_notice(conn, "n2", THREAD_A, ANSWER, "2026-11-02T17:12:00+00:00", summary="Message replied: Data Engineer role")
+    inferred = next(r for r in rows(conn) if r["direction"] == "outbound")
+    fill_inferred_reply(conn, KEY, inferred["id"], "Thanks Pat, can you send the description?")
+
+    plan = run(conn, pat_thread() + sam_thread())
+
+    assert plan.counts()["inferred_replies_replaced"] == 1
+    outbound = [r for r in rows(conn) if r["direction"] == "outbound"]
+    assert [(r["body_text"], r["occurred_at"]) for r in outbound] == [(REPLY, "2026-11-02T16:05:00+00:00")]
 
 
 def test_inferred_reply_found_by_thread_link_when_the_notice_text_differs(conn):
