@@ -353,6 +353,9 @@ export default function App() {
   // scheduleHealth/lead data for hours until the user manually reloads.
   // Paused while `busy`, so it never races the action-specific polling
   // loop above (which does its own fetch-and-diff on a tighter cadence).
+  // Also how a left-open tab picks up tier-0 "New message" cards after
+  // comms_fast_cycle regenerates JSON (open_ui reloads Chrome when it can;
+  // this poll covers the case where the tab was already focused).
   useEffect(() => {
     if (regenerating || replyScanningId || triagingImap) return
     const id = window.setInterval(() => {
@@ -488,6 +491,29 @@ export default function App() {
     [data],
   )
   const counts = useMemo(() => contactQueueCounts(priorityAll), [priorityAll])
+
+  // When comms_fast (or Check inbox now) regenerates JSON with tier-0
+  // "New message" cards, jump to the top of Task-priority Active work so
+  // they are visible without hunting mid-list.
+  const seenGeneratedAtRef = useRef('')
+  const seenNewMessageKeysRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    const generatedAt = data?.generatedAt || ''
+    if (!generatedAt || generatedAt === seenGeneratedAtRef.current) return
+    const freshKeys = new Set(
+      priorityAll
+        .filter((i) => i.todayTier === 0 || i.newMessage)
+        .map((i) => i.id || i.normalizedKey || i.messageId || '')
+        .filter(Boolean),
+    )
+    const hasBrandNew = [...freshKeys].some((k) => !seenNewMessageKeysRef.current.has(k))
+    seenGeneratedAtRef.current = generatedAt
+    seenNewMessageKeysRef.current = freshKeys
+    if (!hasBrandNew || leadSort !== 'priority') return
+    if (statusFilter !== 'active' && statusFilter !== 'any') setStatusFilter('active')
+    if (filter !== 'all' && !String(filter).startsWith('tier-')) setFilter('all')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [data?.generatedAt, priorityAll, leadSort, statusFilter, filter])
 
   // RecordReply regenerates the page only after Shawn confirms (REQUIREMENTS
   // LOG-5): acknowledge once data generated after the click no longer shows

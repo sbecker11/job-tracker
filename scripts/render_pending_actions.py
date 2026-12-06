@@ -490,9 +490,14 @@ def render(conn, *, output_root: Path, now: datetime, automation_state_dir: Path
     # Heal applied_at / same-URL twin lags before bucketing so Ready to apply
     # does not keep resurfacing already-submitted postings (2026-08-04).
     heal_applied_crm(conn)
-    # Promote structured LinkedIn pitches (Position: + agency) out of the
-    # unmatched park into stub leads — free heuristic, no LLM (2026-08-04).
-    promote_heuristic_unmatched(conn)
+    # Promote structured LinkedIn pitches (Position: + agency) and soft
+    # company-less pitches (company_TBD) out of the unmatched park into stub
+    # leads — free heuristic, no LLM (2026-08-04 / 2026-11-30). Also
+    # relabel active End-client TBD via … leads to company_TBD.
+    from job_tracker.pipeline.qualifying_reply import relabel_endclient_tbd_via_leads
+
+    promote_heuristic_unmatched(conn, output_root=output_root)
+    relabel_endclient_tbd_via_leads(conn, output_root=output_root)
     rows = [dict(r) for r in conn.execute(f"SELECT {_LEAD_COLUMNS} FROM job_leads")]
 
     # Per-company distinct titles across ALL rows/statuses (mirrors
@@ -668,6 +673,8 @@ def render(conn, *, output_root: Path, now: datetime, automation_state_dir: Path
                 # (see renderUnmatchedCommunications()/`.preview-cell` below).
                 "body": body,
                 "ageDays": _age_days(r["detected_at"], now),
+                # ISO timestamp for Pending Actions tier-0 "New message" boost.
+                "detectedAt": r["detected_at"] or "",
                 "recruiterName": draft.recruiter_name,
                 "threadUrl": draft.thread_url,
                 "draftReply": draft.body,
@@ -831,6 +838,8 @@ def _build_linkedin_reply_queue(
                 "ageDays": m.get("ageDays") or 0,
                 "messageId": m.get("messageId") or "",
                 "fromAddress": m.get("fromAddress") or "",
+                "detectedAt": m.get("detectedAt") or "",
+                "lastInboundAt": m.get("detectedAt") or "",
             }
         )
 
@@ -890,6 +899,8 @@ def _build_linkedin_reply_queue(
                 "ageDays": age,
                 "messageId": inbound["message_id"] or "",
                 "normalizedKey": r["normalized_key"],
+                "firstSeenAt": r["first_seen"] or "",
+                "lastInboundAt": inbound["occurred_at"] or "",
             }
         )
 

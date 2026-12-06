@@ -34,6 +34,11 @@ export interface TodayFields {
   todayTier?: number
   todayLabel?: string
   todayRank?: number
+  /** True while within new_message_priority_hours of first_seen / last inbound. */
+  newMessage?: boolean
+  lastInboundAt?: string
+  firstSeenAt?: string
+  detectedAt?: string
   /** "Hi Ed,\n\nThank you for reaching out about the … role at …." — the
    * Decline form appends the chosen reason sentence + closing. */
   declineGreeting?: string
