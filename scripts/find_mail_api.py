@@ -2,7 +2,9 @@
 
     python scripts/find_mail_api.py --port 3175
 
-`GET /api/find-mail` searches leads and mail. `POST /api/linkedin-lead`
+`GET /api/find-mail` searches leads and mail. `GET /api/conversations` lists
+every recruiter thread; with `?key=<lead key>` it returns that thread's
+messages and how to reply (REQUIREMENTS CONV-1). `POST /api/linkedin-lead`
 turns a pasted LinkedIn thread into a lead and regenerates the page.
 `POST /api/message-sent` logs a Message sent? click (the page posts the
 helper URL's fields; the write stays on this machine).
@@ -25,6 +27,7 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from job_tracker.cli.export_communications import export_job_history  # noqa: E402
+from job_tracker.pipeline.conversations import conversation_threads, thread_compose  # noqa: E402
 from job_tracker.pipeline.find_mail import search  # noqa: E402
 from job_tracker.pipeline.paste_linkedin import post_pasted_thread, refresh_pending_actions  # noqa: E402
 from job_tracker.pipeline.logged_send import LoggedSendError, apply_logged_send  # noqa: E402
@@ -41,13 +44,14 @@ class FindMailHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
-    def _send(self, code: int, payload: dict) -> None:
+    def _send(self, code: int, payload: dict, *, cross_origin: bool = True) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        if cross_origin:
+            self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
 
@@ -63,6 +67,28 @@ class FindMailHandler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
             self._send(200, result)
+            return
+        if path in {"/api/conversations", "/conversations"}:
+            # Whole message threads: the page reads them through the Vite proxy
+            # (same origin), so no other site's script is allowed to read them.
+            key = (qs.get("key") or [""])[0]
+            conn = connect(self.db_path)
+            try:
+                if not key:
+                    threads = conversation_threads(conn, with_messages=False)
+                    self._send(200, {"ok": True, "threads": threads}, cross_origin=False)
+                    return
+                threads = conversation_threads(conn, job_key=key)
+                if not threads:
+                    self._send(404, {"ok": False, "error": "That lead is not in the database."}, cross_origin=False)
+                    return
+                self._send(
+                    200,
+                    {"ok": True, "thread": threads[0], "compose": thread_compose(conn, key)},
+                    cross_origin=False,
+                )
+            finally:
+                conn.close()
             return
         if path in {"/api/view-comms", "/view-comms"}:
             company = (qs.get("company") or [""])[0]

@@ -54,6 +54,13 @@ def _argv(db: Path, scheme: str, fields: dict) -> list[str]:
     if scheme == "leadstatus":
         key = _field(fields, "key")
         status = _field(fields, "status")
+        fill = _field(fields, "fill_reply")
+        if fill:
+            # The text for an inferred LinkedIn reply (TURN-6) goes onto that row.
+            message = _field(fields, "sent_message")
+            if not key or not fill.isdigit() or not message:
+                raise LoggedSendError("Paste the text of your reply first.")
+            return ["--db", str(db), "--key", key, "--fill-reply", fill, "--sent-message", message]
         if not key or not status:
             raise LoggedSendError("Message sent needs a lead and a status.")
         argv = ["--db", str(db), "--key", key, "--status", status]

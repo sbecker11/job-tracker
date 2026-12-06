@@ -98,6 +98,8 @@ export interface ReplyTarget {
   from?: string
   /** Called after Message sent is clicked (the helper app does the write). */
   onSent?: () => void
+  /** Nothing has been said on this lead yet: Shawn is writing first (CONV-2). */
+  firstMessage?: boolean
 }
 
 /** One of the lead's contacts, with its own route and latest received messages (CARD-14). */
@@ -172,7 +174,11 @@ export function ManageLeadForm({
   packageSentHref,
   onPackageSent,
   packageFolder,
+  inThread = false,
 }: Props & {
+  /** Rendered under a whole thread in the Conversations view, not on a card:
+   * the latest-received list and the card's Print button are left out. */
+  inThread?: boolean
   /** mps://mark link — set when the lead's résumé package is ready and not yet marked sent. */
   packageSentHref?: string
   onPackageSent?: () => void
@@ -235,7 +241,7 @@ export function ManageLeadForm({
   const setText = declining ? setLetterEdit : replying ? setReplyText : setFollowupText
   const composing = (declining && target?.plan.hasRecruiter) || followingUp || replying
   const messageMode = declining || followingUp || replying
-  const word = replying ? 'reply' : followingUp ? 'follow-up' : 'decline'
+  const word = replying ? (reply?.firstMessage ? 'first' : 'reply') : followingUp ? 'follow-up' : 'decline'
 
   const clearSend = () => setSent('')
 
@@ -318,7 +324,7 @@ export function ManageLeadForm({
         </p>
       )}
 
-      {(received.length > 0 || (senders?.length ?? 0) > 0) && (
+      {!inThread && (received.length > 0 || (senders?.length ?? 0) > 0) && (
         <section className="manage-lead-section">
           <p className="manage-lead-section-title">Latest received messages</p>
           {received.length ? (
@@ -371,7 +377,11 @@ export function ManageLeadForm({
               )}
               {(canReply || canFollowUp || canDecline) && (
                 <optgroup label="Send a message">
-                  {canReply && <option value={REPLY_STATUS}>Reply — with message</option>}
+                  {canReply && (
+                    <option value={REPLY_STATUS}>
+                      {reply?.firstMessage ? 'Write first — with message' : 'Reply — with message'}
+                    </option>
+                  )}
                   {canFollowUp && <option value="following_up">Follow up — with message</option>}
                   {canDecline && <option value={DECLINE_STATUS}>Decline — with message</option>}
                 </optgroup>
@@ -516,6 +526,7 @@ export function ManageLeadForm({
                 <SenderSearch sender={target.sender} normalizedKey={normalizedKey} onSaved={onApplied} />
               </div>
             </details>
+            {!inThread && (
             <button
               type="button"
               className="btn card-print"
@@ -526,6 +537,7 @@ export function ManageLeadForm({
             >
               Print
             </button>
+            )}
             </div>
           </div>
         )}

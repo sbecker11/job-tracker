@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ContactFilterBar, statusFilterOptions } from './components/ContactFilterBar'
 import { ContactPriorityQueue } from './components/ContactPriorityQueue'
+import { ConversationsView } from './components/ConversationsView'
 import { DeclineReasonsContext } from './lib/declineReasons'
 import { FindMailSearch } from './components/FindMailSearch'
 import { ScheduleHealthBanner } from './components/ScheduleHealthBanner'
@@ -133,8 +134,12 @@ function fireCustomUrl(href: string) {
   window.setTimeout(() => iframe.remove(), 5_000)
 }
 
+/** The page's two views: the ranked task list, and every recruiter thread (CONV-2). */
+type PageView = 'tasks' | 'conversations'
+
 export default function App() {
   const [data, setData] = useState<WorkflowPayload | null>(null)
+  const [view, setView] = useState<PageView>('tasks')
   const [error, setError] = useState('')
   const [filter, setFilter] = useState<ContactFilter>('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('active')
@@ -213,6 +218,7 @@ export default function App() {
       window.history.replaceState(null, '', window.location.pathname + window.location.search)
       return
     }
+    setView('tasks')
     setHighlightKey(key)
     setFilter(located.stage)
     setStatusFilter(located.status)
@@ -228,6 +234,7 @@ export default function App() {
       if (!key) return
       const located = locateLeadFilters(data, key)
       if (!located) return
+      setView('tasks')
       setDuplicatesFocusKey(null)
       setHighlightKey(key)
       setFilter(located.stage)
@@ -379,6 +386,7 @@ export default function App() {
    * "new" callback every render and defeat the memo, re-diffing the entire
    * list every second regardless of whether anything it shows changed. */
   const onViewDuplicates = useCallback((normalizedKey: string, firstDuplicateKey?: string) => {
+    setView('tasks')
     setFilter('duplicates_skipped')
     setStatusFilter('any')
     setDuplicatesFocusKey(normalizedKey)
@@ -402,6 +410,7 @@ export default function App() {
       )
       return
     }
+    setView('tasks')
     setDuplicatesFocusKey(null)
     setHighlightKey(normalizedKey)
     setFilter(located.stage)
@@ -417,6 +426,7 @@ export default function App() {
   const onJumpToResult = useCallback((result: GlobalSearchResult) => {
     if (!data) return
     const located = locateLeadFilters(data, result.normalizedKey)
+    setView('tasks')
     setDuplicatesFocusKey(null)
     setHighlightKey(result.normalizedKey)
     setFilter(located?.stage ?? result.tab)
@@ -447,6 +457,7 @@ export default function App() {
     }
     const key = newKeys[0]
     const located = locateLeadFilters(payload, key)
+    setView('tasks')
     setDuplicatesFocusKey(null)
     setHighlightKey(key)
     if (located) {
@@ -488,6 +499,21 @@ export default function App() {
     [data],
   )
   const counts = useMemo(() => contactQueueCounts(priorityAll), [priorityAll])
+  /** Reply drafts already written for Clarify cards, so a thread opened in
+   * Conversations starts from the same text as its card. */
+  const cardDrafts = useMemo(() => {
+    const drafts: Record<string, string> = {}
+    for (const item of priorityAll) {
+      if (item.stage === 'clarify' && item.normalizedKey && item.draftReply) {
+        drafts[item.normalizedKey] = item.draftReply
+      }
+    }
+    return drafts
+  }, [priorityAll])
+  const onConversationChanged = useCallback(
+    (normalizedKey: string) => onLeadActioned(normalizedKey, false),
+    [onLeadActioned],
+  )
 
   // RecordReply regenerates the page only after Shawn confirms (REQUIREMENTS
   // LOG-5): acknowledge once data generated after the click no longer shows
@@ -632,7 +658,43 @@ export default function App() {
         />
       )}
 
-      {data && (
+      <nav className="view-tabs" aria-label="Page view">
+        <button
+          type="button"
+          className={`filter-chip${view === 'tasks' ? ' active' : ''}`}
+          aria-pressed={view === 'tasks'}
+          onClick={() => setView('tasks')}
+        >
+          Task priority
+        </button>
+        <button
+          type="button"
+          className={`filter-chip${view === 'conversations' ? ' active' : ''}`}
+          aria-pressed={view === 'conversations'}
+          onClick={() => setView('conversations')}
+          title="Every recruiter thread, LinkedIn and email: read it and write back"
+        >
+          Conversations
+        </button>
+      </nav>
+
+      {view === 'conversations' && (
+        <section className="contact-priority" aria-label="Conversations">
+          <div className="contact-priority-head">
+            <div>
+              <h2>Conversations</h2>
+            </div>
+          </div>
+          <ConversationsView
+            searchIndex={searchIndex}
+            cardDrafts={cardDrafts}
+            refreshToken={data?.generatedAt}
+            onLeadChanged={onConversationChanged}
+          />
+        </section>
+      )}
+
+      {data && view === 'tasks' && (
         <section className="contact-priority" aria-label="Task priority">
           <div className="contact-priority-head">
             <div>

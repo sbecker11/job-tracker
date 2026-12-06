@@ -168,6 +168,16 @@ export function leadStatusUrl(
   })}`
 }
 
+/** Store pasted text on an inferred LinkedIn reply (REQUIREMENTS CONV-3). The same
+ * logged-send post as Message sent?; the row gains its text and no new row is added. */
+export function fillReplyUrl(key: string, conversationId: number, text: string): string {
+  return `leadstatus://set?${helperQuery({
+    key,
+    fill_reply: String(conversationId),
+    sent_message: text.trim(),
+  })}`
+}
+
 /** Decline a lead via tools/decline-lead/ (`decline-lead`): skipped + reason, optional sent letter.
  * An unmatched pitch passes `messageId` instead of a lead key. The helper creates
  * the stub lead, then stores the reason. */

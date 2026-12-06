@@ -203,6 +203,21 @@ Craft and naming: `~/CLAUDE.md` §4, §5, §10, §12.
 | NEXT-1 | Cards show "Current status: …" and "Manage lead (N steps):" as a numbered list: review the message → the chosen route's step → click **Message sent?** (omitted when the route sends and logs itself), then **Package sent?** when it shows. | — | OK |
 | NEXT-2 | Step wording matches the actual route. Never "LinkedIn continuity copy" on an email card, never "Open LinkedIn thread" without a link. | test: `test_next_action_wording.py` | OK — fixed 2026-10-22 |
 
+### 10d. Conversations view
+
+Shawn reads and writes every recruiter conversation inside the page, so each
+message he sends is logged as he sends it. LinkedIn has no BCC, forwarding or
+personal messaging API (LOG-3), so for LinkedIn the page composes and logs,
+and Shawn pastes and sends in LinkedIn himself.
+
+| ID | Rule | Enforced | Status |
+|---|---|---|---|
+| CONV-1 | **One owner lists the threads.** `conversations.conversation_threads` returns one thread per non-deleted lead that has a human conversation: Shawn sent something on it, or a recruiter sent a personal message (LIFE-8, `personal_recruiter_messages`). Each thread has the lead key, company, title, status, the recruiter's name (CON-6), the reply channel (ROUTE-7), the newest message's time and direction, the unanswered flag (LIFE-8, `unanswered_personal_message`), and the number of inferred LinkedIn replies with no text (TURN-6). Its messages are every row in both directions across all channels, oldest first, compared as parsed datetimes (TURN-3). Digests and auto-acknowledgements stay out (`_human_inbound_conversations`). Mail from a job-alert or no-reply sender stays in the thread marked automated and does not count as the newest message. Call and status notes show as notes. Asked for one lead by key, it returns that lead even when nothing has been said yet. The page reads it from the local API (`GET /api/conversations`, and `?key=` for one thread with its reply plan), not from the page data, so a message logged from the page shows on the next read. | `pipeline/conversations.py`, `scripts/find_mail_api.py`; test: `test_conversations.py` | OK (2026-12-06). Read-only check of the database: 163 threads (83 LinkedIn, 76 email, 4 text), 46 unanswered. The list is 59 KB; with every message it is 1.7 MB, against 3.7 MB of page data that the page fetches every minute, which is why it is an API read. The list takes about 1.1 s |
+| CONV-2 | **Conversations view.** The page has a second view beside Task priority. It lists the threads newest first with the channel badge, who wrote last and when, the lead's status, and markers for **Unanswered**, **Skipped lead** and **Reply text missing**. A text filter matches company, role, contact, status and channel, and a box shows unanswered threads only. Opening a thread shows the whole conversation, both sides, oldest to newest, each message with its time and channel. Under it is the Manage lead form (CARD-14) with the editable message and the one button row (CARD-15): Copy message, Send message, Message sent?. Message sent? logs the exact text through the logged-send path (LOG-1) with the lead's own status, so a skipped or applied lead stays as it is. The recipient and routes are the backend reply plan (ROUTE-1); a LinkedIn thread offers only LinkedIn routes (ROUTE-3), and email goes out through the prefilled Gmail compose (ROUTE-2). It works for any lead that is not deleted, card or no card. Typing in the filter also lists matching leads with no conversation yet, so Shawn can write first. A lead whose Clarify card already has a reply draft starts from that draft; any other starts from the greeting (DRAFT-1) and sign-off (DRAFT-5). | `ConversationsView.tsx`, `ConversationThread.tsx`, `lib/conversations.ts`, `conversations.thread_compose`; tests: `ConversationsView.test.tsx`, `conversations.test.ts` (`npm test`), `test_conversations.py` | OK (2026-12-06; component tests only, not checked in a browser). Read-only check: 102 of the 163 threads have no stage card today (92 of them on skipped leads). GAP: the unanswered marker is LIFE-8's, so a recruiter's email reply on a job-board lead is not marked; its row still reads "They wrote" |
+| CONV-3 | **An inferred LinkedIn reply can be given its text.** A reply the pipeline only inferred (TURN-6, message id `inferred-reply:…`, no text) shows in its place in the thread as "You replied on LinkedIn; text not recorded", with a box to paste the text. Saving posts through the logged-send path (`POST /api/message-sent`, set-lead-status `--fill-reply`) and writes the text onto that same row. The row keeps its id, message id and time; no second outbound row is added; the lead's status and wait clock are left alone, because the recruiter has already answered. A row that already has text, or is not an inferred reply on that lead, is refused. | `conversations.fill_inferred_reply`, `cli/set_lead_status.py`, `pipeline/logged_send.py`; tests: `test_conversations.py`, `ConversationsView.test.tsx` | OK (2026-12-06). Read-only check: 2 threads hold an inferred reply with no text |
+| CONV-4 | **The page never reads or sends on linkedin.com.** No extension, script, browser automation or unofficial API touches LinkedIn: that breaks LinkedIn's terms and puts the account at risk. The page opens the thread link in a new tab when Shawn clicks it; he pastes and sends. | — | OK (2026-12-06) |
+| CONV-5 | **Should the page send email itself?** Today an email reply opens a prefilled Gmail compose and Shawn presses Send there; the Sent scan logs it (ROUTE-2, LOG-4). Sending straight from the page would save that step. It would need: permission to send as `shawn.becker@spexture.com` (the pipeline holds Gmail read and modify tokens for the recruiting inbox and reads the Spexture mailbox by IMAP, so a new `gmail.send` consent or SMTP credentials); replies threaded onto the recruiter's message (In-Reply-To and References need the recruiter's Message-Id, stored only for mail read since 2026-10-22, MAT-4); résumé and cover letter attachments for package sends; a confirm step, since a sent email cannot be taken back; the exact message logged at send time and matched to the later Sent copy (LOG-4); and no "sent" mark when the send fails. Not built. | — | **DECIDE** |
+
 ## 11. Drafts and logging what was sent
 
 ### 11a. Drafts
@@ -250,7 +265,8 @@ drifted — the root cause of most repeat bugs. Target owners:
 | Stub-lead first-touch scan | one builder | renderer `_build_linkedin_reply_queue` + workflow Source C |
 | Reply panel on the page | `ManageLeadStatus` | the older steps panel in `ContactPriorityQueue`; unused `ClarifyQueue.tsx` |
 | Lead status list | `LEAD_STAGES` | hard-coded list in `ManageLeadStatus.tsx` |
-| Unanswered personal recruiter message (LIFE-8) | `pending_workflow.unanswered_personal_message` | none; `_human_inbound_conversations` is the looser "not a digest" test and is not a substitute |
+| Unanswered personal recruiter message (LIFE-8) | `pending_workflow.unanswered_personal_message`; which messages are personal: `personal_recruiter_messages` | none; `_human_inbound_conversations` is the looser "not a digest" test and is not a substitute |
+| Which leads are a conversation, and what was said on them (CONV-1) | `conversations.conversation_threads` | none; `export_communications` writes the same rows to a text file and does not decide what a thread is |
 
 ## 13. Known violations (fix queue)
 
@@ -268,7 +284,11 @@ Highest impact first. Each fix ships with the test/check named in its rule.
 
 ## 14. Open decisions for Shawn
 
-None open. Decided 2026-10-22: SYS-5, EVAL-4, CARD-6, DRAFT-5, DRAFT-6, PKG-4.
+1. **CONV-5: should the page send email itself?** Today the page opens a
+   prefilled Gmail compose and the Sent scan logs the message. CONV-5 lists
+   what sending from the page would need. Not built.
+
+Decided 2026-10-22: SYS-5, EVAL-4, CARD-6, DRAFT-5, DRAFT-6, PKG-4.
 
 ## 15. Changing this file
 
