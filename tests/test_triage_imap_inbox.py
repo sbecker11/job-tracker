@@ -546,3 +546,59 @@ def test_personal_mailbox_skips_apple_receipts(monkeypatch, mock_imap, tmp_path:
     rc = imap_main(["--db", str(tmp_path / "leads.db"), "--personal-mailbox"])
     assert rc == 0
     assert mock_imap.moves == []
+
+
+def test_triage_imap_pass_verdict_advances_skipped(monkeypatch, mock_imap, tmp_path: Path):
+    db = tmp_path / "leads.db"
+    monkeypatch.setattr(imap_cli, "list_message_uids", lambda *a, **k: ["1"])
+    monkeypatch.setattr(imap_cli, "fetch_message", lambda *a, **k: _msg())
+    monkeypatch.setattr(imap_cli, "triage_message", lambda *a, **k: _result(outcome=SKIP, roles=[_role(verdict="pass")]))
+
+    assert imap_main(["--db", str(db)]) == 0
+    conn = connect(db)
+    row = conn.execute("SELECT status FROM job_leads").fetchone()
+    conn.close()
+    assert row["status"] == "skipped"
+
+
+def test_triage_imap_pass_verdict_keeps_lead_with_unanswered_personal_message(
+    monkeypatch, mock_imap, tmp_path: Path, capsys
+):
+    """LIFE-8: the role is already a lead a recruiter wrote about on LinkedIn."""
+    from job_tracker.pipeline.pending_workflow import PASS_KEPT_NOTE
+
+    db = tmp_path / "leads.db"
+    conn = connect(db)
+    lead = JobLead(
+        company="Acme",
+        title="Software Engineer",
+        source_message_id="li-1",
+        source_label="linkedin_message",
+        jd_text="JD text",
+    )
+    upsert_lead(conn, lead)
+    add_job_contact(conn, JobContact(job_key=lead.normalized_key, name="Pat Example", email="pat@staffing.example"))
+    add_job_conversation(
+        conn,
+        JobConversation(
+            job_key=lead.normalized_key,
+            message_id="li-1",
+            channel="linkedin",
+            direction="inbound",
+            summary="A role you may like",
+            body_text="Hi Shawn, I have a role for you. Can we talk this week?",
+        ),
+    )
+    conn.close()
+
+    monkeypatch.setattr(imap_cli, "list_message_uids", lambda *a, **k: ["1"])
+    monkeypatch.setattr(imap_cli, "fetch_message", lambda *a, **k: _msg())
+    monkeypatch.setattr(imap_cli, "triage_message", lambda *a, **k: _result(outcome=SKIP, roles=[_role(verdict="pass")]))
+
+    assert imap_main(["--db", str(db)]) == 0
+    assert "kept open as a low match" in capsys.readouterr().out
+    conn = connect(db)
+    row = conn.execute("SELECT status, notes FROM job_leads").fetchone()
+    conn.close()
+    assert row["status"] == "new"
+    assert PASS_KEPT_NOTE in (row["notes"] or "")

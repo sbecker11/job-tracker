@@ -139,6 +139,8 @@ export interface ContactPriorityItem {
   postDecline?: boolean
   declineReasonLabel?: string
   termsChanged?: boolean
+  lowMatch?: boolean
+  afterSkip?: boolean
 }
 
 const STAGE_RANK: Record<string, number> = {
@@ -304,6 +306,8 @@ function fromClarify(c: ClarifyItem): ContactPriorityItem {
     postDecline: c.postDecline,
     declineReasonLabel: c.declineReasonLabel,
     termsChanged: c.termsChanged,
+    lowMatch: c.lowMatch,
+    afterSkip: c.afterSkip,
     ...todayFields(c),
   }
 }

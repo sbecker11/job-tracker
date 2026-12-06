@@ -69,6 +69,10 @@ export interface ClarifyItem extends TodayFields {
   declineReasonLabel?: string
   /** Reply mentions the thing Shawn declined on (rate, length, remote, …). */
   termsChanged?: boolean
+  /** The lead's score says pass; the card shows because a recruiter wrote (CARD-18). */
+  lowMatch?: boolean
+  /** A personal recruiter message arrived after this lead was skipped (CARD-19). */
+  afterSkip?: boolean
   kind: string
   stage: string
   channel: Channel

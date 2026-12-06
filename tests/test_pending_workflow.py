@@ -1076,3 +1076,314 @@ def test_call_logged_lead_channel_is_sms_not_email():
     assert _channel_from_addresses(source_label="call") == "sms"
     assert _channel_from_addresses(source_label="call", from_address="k@ngt.example") == "email"
     assert _channel_from_addresses(source_label="") == "email"
+
+
+# --- LIFE-8 / CARD-18 / CARD-19: a personal recruiter message stays visible ---
+
+
+def _personal_lead(
+    conn,
+    *,
+    company: str = "Northwind",
+    title: str = "Data Engineer",
+    source_label: str = "linkedin_message",
+    verdict: str = "review",
+    direct: bool | None = None,
+    recruiter: bool = True,
+) -> str:
+    lead = JobLead(
+        company=company,
+        title=title,
+        source_message_id=f"m-{company}",
+        source_label=source_label,
+        jd_text="python aws",
+        match_pct=10.0,
+        verdict=verdict,
+        direct_recruiter_outreach=direct,
+    )
+    upsert_lead(conn, lead)
+    if recruiter:
+        add_job_contact(
+            conn, JobContact(job_key=lead.normalized_key, name="Pat Example", email="pat@staffing.example")
+        )
+    return lead.normalized_key
+
+
+def _say(
+    conn,
+    key: str,
+    *,
+    days_ago: float = 2,
+    direction: str = "inbound",
+    channel: str = "email",
+    summary: str = "A role you may like",
+    body: str = "Hi Shawn, I have a role for you. Can we talk this week?",
+    message_id: str | None = None,
+    contact_id: int | None = None,
+    at: str | None = None,
+) -> None:
+    when = at or (NOW - timedelta(days=days_ago)).isoformat()
+    add_job_conversation(
+        conn,
+        JobConversation(
+            job_key=key,
+            contact_id=contact_id,
+            message_id=f"{direction}-{key}-{when}" if message_id is None else message_id,
+            channel=channel,
+            direction=direction,
+            summary=summary,
+            occurred_at=when,
+            body_text=body,
+        ),
+    )
+
+
+def _clarify_card(conn, tmp_path: Path, key: str) -> dict | None:
+    data = render_pending_actions.render(conn, output_root=tmp_path, now=NOW)
+    workflow = build_workflow_payload(
+        data, conn=conn, age_days_fn=render_pending_actions._age_days, now=NOW, output_root=tmp_path
+    )
+    return next((i for i in workflow["stages"]["clarify"] if i.get("normalizedKey") == key), None)
+
+
+def _skip(conn, key: str, *, days_ago: float) -> None:
+    from job_tracker.pipeline.store import advance_status
+
+    advance_status(conn, key, "skipped", when=(NOW - timedelta(days=days_ago)).isoformat(), force=True)
+
+
+def test_personal_message_is_unanswered_until_shawn_writes(tmp_path: Path):
+    from job_tracker.pipeline.pending_workflow import unanswered_personal_message
+
+    conn = connect(tmp_path / "leads.db")
+    key = _personal_lead(conn)
+    _say(conn, key, days_ago=3, summary="First pitch")
+    _say(conn, key, days_ago=1, summary="Second note")
+    assert unanswered_personal_message(conn, key)["summary"] == "Second note"
+
+    _say(conn, key, days_ago=0.5, direction="outbound", summary="Reply")
+    assert unanswered_personal_message(conn, key) is None
+    conn.close()
+
+
+def test_personal_message_compares_times_not_strings(tmp_path: Path):
+    """TURN-3: 10:00-06:00 is later than 15:00Z, though it sorts earlier as text."""
+    from job_tracker.pipeline.pending_workflow import unanswered_personal_message
+
+    conn = connect(tmp_path / "leads.db")
+    key = _personal_lead(conn)
+    _say(conn, key, direction="outbound", at="2026-08-05T15:00:00+00:00")
+    _say(conn, key, at="2026-08-05T10:00:00-06:00")
+    assert unanswered_personal_message(conn, key) is not None
+    conn.close()
+
+
+def test_job_board_mail_is_not_a_personal_message(tmp_path: Path):
+    from job_tracker.pipeline.pending_workflow import unanswered_personal_message
+
+    conn = connect(tmp_path / "leads.db")
+    # Alert mail on a digest lead reads as "human" to the looser rule.
+    digest = _personal_lead(conn, company="BoardCo", source_label="multi-jd-in-body")
+    _say(conn, digest, summary="Data Engineer at BoardCo", body="Data Engineer\nBoardCo\nRemote")
+    assert unanswered_personal_message(conn, digest) is None
+
+    # The same lead with a LinkedIn message on it is personal.
+    _say(conn, digest, days_ago=1, channel="linkedin", summary="Quick question")
+    assert unanswered_personal_message(conn, digest)["summary"] == "Quick question"
+
+    # A digest or an auto-acknowledgement on a personal lead does not count.
+    stub = _personal_lead(conn, company="Stubly")
+    _say(conn, stub, summary="New jobs for you", body="Jobs matching your profile")
+    _say(conn, stub, days_ago=1, summary="Thank you for applying", body="We received your application.")
+    assert unanswered_personal_message(conn, stub) is None
+
+    # Nor does a hand-entered status note.
+    manual = _personal_lead(conn, company="Handmade", direct=True, source_label="manual")
+    _say(conn, manual, summary="status: still_waiting", body="", message_id="")
+    assert unanswered_personal_message(conn, manual) is None
+    conn.close()
+
+
+def test_direct_outreach_lead_ignores_job_alert_senders(tmp_path: Path):
+    from job_tracker.pipeline.pending_workflow import unanswered_personal_message
+
+    conn = connect(tmp_path / "leads.db")
+    key = _personal_lead(conn, company="Alertly", source_label="link-only-digest", direct=True)
+    alerts = add_job_contact(
+        conn, JobContact(job_key=key, email="jobalerts-noreply@linkedin.com", role="other")
+    )
+    relay = add_job_contact(conn, JobContact(job_key=key, email="hit-reply@linkedin.com", role="other"))
+    _say(conn, key, days_ago=1, summary="Senior Engineer at Alertly", body="", contact_id=alerts)
+    assert unanswered_personal_message(conn, key) is None
+
+    # LinkedIn's message relay carries a member's own message.
+    _say(conn, key, days_ago=2, summary="Pat sent you a message", contact_id=relay)
+    assert unanswered_personal_message(conn, key)["summary"] == "Pat sent you a message"
+    conn.close()
+
+
+def test_personal_message_needs_a_human_recruiter_on_file(tmp_path: Path):
+    from job_tracker.pipeline.pending_workflow import unanswered_personal_message
+
+    conn = connect(tmp_path / "leads.db")
+    key = _personal_lead(conn, recruiter=False)
+    _say(conn, key)
+    assert unanswered_personal_message(conn, key) is None
+    assert unanswered_personal_message(conn, "no::such-lead") is None
+    conn.close()
+
+
+def test_pass_verdict_skips_unless_a_personal_message_is_unanswered(tmp_path: Path):
+    from job_tracker.pipeline.pending_workflow import PASS_KEPT_NOTE, skip_on_pass_verdict
+
+    conn = connect(tmp_path / "leads.db")
+    digest = _personal_lead(conn, company="BoardCo", source_label="single-jd")
+    _say(conn, digest)
+    assert skip_on_pass_verdict(conn, digest) is True
+
+    personal = _personal_lead(conn)
+    _say(conn, personal)
+    assert skip_on_pass_verdict(conn, personal) is False
+    assert skip_on_pass_verdict(conn, personal) is False  # a second pass adds no second note
+
+    rows = {
+        r["normalized_key"]: r
+        for r in conn.execute("SELECT normalized_key, status, notes FROM job_leads")
+    }
+    conn.close()
+    assert rows[digest]["status"] == "skipped"
+    assert rows[personal]["status"] == "new"
+    assert (rows[personal]["notes"] or "").count(PASS_KEPT_NOTE) == 1
+
+
+def test_low_match_lead_with_a_personal_message_has_a_clarify_card(tmp_path: Path):
+    """CARD-18: only the low-match loop reaches a pursued lead with no reply yet."""
+    from job_tracker.pipeline.store import advance_status
+
+    conn = connect(tmp_path / "leads.db")
+    key = _personal_lead(conn, source_label="email", verdict="pass")
+    advance_status(conn, key, "pursued")
+    _say(conn, key, days_ago=3)
+    card = _clarify_card(conn, tmp_path, key)
+    conn.close()
+
+    assert card is not None
+    assert card["lowMatch"] is True
+    assert card["replyDue"] is True
+    assert card["replyId"] == f"low-match:{key}"
+    assert "Low match: the score says pass." in card["nextAction"]
+    assert card["draftReply"]
+
+
+def test_low_match_card_follows_the_first_touch_age_limit(tmp_path: Path):
+    from job_tracker.pipeline.store import advance_status
+
+    conn = connect(tmp_path / "leads.db")
+    key = _personal_lead(conn, source_label="email", verdict="pass")
+    advance_status(conn, key, "pursued")
+    _say(conn, key, days_ago=20)
+    assert _clarify_card(conn, tmp_path, key) is None
+    conn.close()
+
+
+def test_card_on_a_lead_that_is_not_pass_is_not_marked_low_match(tmp_path: Path):
+    conn = connect(tmp_path / "leads.db")
+    key = _personal_lead(conn, verdict="review")
+    _say(conn, key, days_ago=3)
+    _say(conn, key, days_ago=2, direction="outbound")
+    _say(conn, key, days_ago=1, summary="Following up")
+    card = _clarify_card(conn, tmp_path, key)
+    conn.close()
+
+    assert card is not None
+    assert not card.get("lowMatch")
+    assert "Low match" not in card["nextAction"]
+
+
+def test_personal_message_after_skip_brings_back_a_card(tmp_path: Path):
+    """CARD-19: the lead was skipped (not declined), then the recruiter wrote."""
+    conn = connect(tmp_path / "leads.db")
+    key = _personal_lead(conn, verdict="pass")
+    _say(conn, key, days_ago=12, summary="First pitch")
+    _skip(conn, key, days_ago=10)
+    assert _clarify_card(conn, tmp_path, key) is None  # nothing new since the skip
+
+    _say(conn, key, days_ago=2, summary="Are you still interested?")
+    card = _clarify_card(conn, tmp_path, key)
+    status = conn.execute("SELECT status FROM job_leads WHERE normalized_key = ?", (key,)).fetchone()["status"]
+    conn.close()
+
+    assert card is not None
+    assert card["afterSkip"] is True
+    assert card["replyId"] == f"after-skip:{key}"
+    assert card["subject"] == "Are you still interested?"
+    assert card["unansweredDays"] == 2
+    assert card["lowMatch"] is True
+    assert "after this lead was skipped" in card["nextAction"]
+    assert card["nextAction"].startswith("YOUR ACTION: Low match: the score says pass. ")
+    assert not card.get("postDecline")
+    assert status == "skipped"  # the card does not reopen the lead
+
+
+def test_after_skip_card_goes_away_when_answered_or_old(tmp_path: Path):
+    conn = connect(tmp_path / "leads.db")
+    answered = _personal_lead(conn, company="Answered")
+    _skip(conn, answered, days_ago=10)
+    _say(conn, answered, days_ago=3)
+    _say(conn, answered, days_ago=1, direction="outbound", summary="Marked replied")
+
+    old = _personal_lead(conn, company="Oldco")
+    _skip(conn, old, days_ago=60)
+    _say(conn, old, days_ago=40)
+
+    assert _clarify_card(conn, tmp_path, answered) is None
+    assert _clarify_card(conn, tmp_path, old) is None
+    conn.close()
+
+
+def test_after_skip_card_leaves_out_duplicates_and_job_alerts(tmp_path: Path):
+    conn = connect(tmp_path / "leads.db")
+    survivor = _personal_lead(conn, company="Survivor")
+    duplicate = _personal_lead(conn, company="Copy")
+    mark_duplicate(
+        conn, duplicate, duplicate_of_key=survivor, when=(NOW - timedelta(days=10)).isoformat()
+    )
+    _say(conn, duplicate, days_ago=2)
+
+    digest = _personal_lead(conn, company="BoardCo", source_label="multi-jd-in-body")
+    _skip(conn, digest, days_ago=10)
+    _say(conn, digest, days_ago=2, summary="Data Engineer at BoardCo", body="Data Engineer\nBoardCo")
+
+    assert _clarify_card(conn, tmp_path, duplicate) is None
+    assert _clarify_card(conn, tmp_path, digest) is None
+    conn.close()
+
+
+def test_declined_lead_keeps_the_post_decline_card(tmp_path: Path):
+    """LIFE-3 owns declined leads; CARD-19 does not add a second kind of card."""
+    from job_tracker.pipeline.decline import DECLINE_REASONS, record_decline
+
+    conn = connect(tmp_path / "leads.db")
+    key = _personal_lead(conn)
+    _say(conn, key, days_ago=12)
+    record_decline(conn, key, code=DECLINE_REASONS[0].code, when=(NOW - timedelta(days=10)).isoformat())
+    _say(conn, key, days_ago=2, summary="We can raise the rate")
+    card = _clarify_card(conn, tmp_path, key)
+    conn.close()
+
+    assert card is not None
+    assert card["postDecline"] is True
+    assert not card.get("afterSkip")
+
+
+def test_one_card_update_marks_a_low_match(tmp_path: Path):
+    from job_tracker.pipeline.lead_card_cache import build_one_lead_card
+
+    conn = connect(tmp_path / "leads.db")
+    key = _personal_lead(conn, verdict="pass")
+    _say(conn, key, days_ago=1)
+    card = build_one_lead_card(conn, key, now=NOW)
+    conn.close()
+
+    assert card["lowMatch"] is True
+    assert "Low match: the score says pass." in card["nextAction"]
