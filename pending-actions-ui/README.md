@@ -34,9 +34,11 @@ every stored field (JD text, notes, LLM review, contacts, conversations,
 documents, meetings, offers, processed mail), résumé-package files under
 `~/Desktop/Resumes/2026/`, and Spexture IMAP across all folders. Each
 tracked hit links company / role (and shows the package path) to the lead
-folder via the same Finder helpers as Decide/Apply and Archived. It needs
-`scripts/find_mail_api.py` on `127.0.0.1:3175`, which
-`tools/pending-actions-ui-server/run.sh` starts next to Vite.
+folder via the same Finder helpers as Decide/Apply and Archived, and a
+**View card** control (`#lead-…` deep link) scrolls to and highlights that
+lead on the Pending Actions list. It needs `scripts/find_mail_api.py` on
+`127.0.0.1:3175`, which `tools/pending-actions-ui-server/run.sh` starts
+next to Vite.
 
 ```bash
 python scripts/find_mail_api.py   # if the UI is already up without the API

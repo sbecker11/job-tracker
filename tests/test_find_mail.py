@@ -41,6 +41,14 @@ def test_lead_href_collapses_key():
     assert lead_href("artech::data engineer") == "http://127.0.0.1:3174/#lead-artech--data-engineer"
 
 
+def test_lead_href_anchor_matches_ui_lead_anchor_id():
+    """Find JD View card uses the same anchor id as pending-actions-ui leadAnchorId."""
+    key = "company_TBD::senior swe (remote)"
+    href = lead_href(key)
+    assert href.startswith("http://127.0.0.1:3174/#")
+    assert href.split("#", 1)[1] == "lead-company_TBD--senior-swe--remote-"
+
+
 def test_imap_criteria_ors_from_subject_text():
     crit = imap_search_criteria("Aakriti")
     assert "FROM" in crit and "SUBJECT" in crit and "TEXT" in crit

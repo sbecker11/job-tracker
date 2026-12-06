@@ -178,6 +178,20 @@ body {
   text-decoration-color: #c5daf5;
 }
 
+/* Jump-to-card next to the folder path — slightly brighter than the muted
+ * path so it reads as a Pending Actions action, not another Finder link. */
+.find-mail-path .find-mail-jump {
+  font-family: inherit;
+  font-size: 0.82rem;
+  color: #c5daf5;
+  text-decoration-color: rgba(197, 218, 245, 0.55);
+}
+
+.find-mail-path .find-mail-jump:hover {
+  color: #e8f1ff;
+  text-decoration-color: #e8f1ff;
+}
+
 .find-mail-meta {
   color: var(--muted);
   font-size: 0.85rem;
