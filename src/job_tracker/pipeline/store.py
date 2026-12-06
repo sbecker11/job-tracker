@@ -2484,6 +2484,28 @@ def find_unmatched_conversation_rows(
     return [c for c in candidates if _same_conversation(row, c)]
 
 
+def linkedin_thread_holders(conn: sqlite3.Connection, thread_key: str = "") -> dict[str, set[str]]:
+    """Live leads holding each LinkedIn conversation link, keyed by
+    conversation id: a logged conversation or a resolved unmatched message
+    whose text carries the link. `thread_key` limits the scan to that one
+    conversation. Deleted leads never count."""
+    pattern = f"%linkedin.com/messaging/thread/{thread_key}%"
+    holders: dict[str, set[str]] = {}
+    for sql in (
+        "SELECT job_key, body_text FROM job_conversations WHERE body_text LIKE ?",
+        "SELECT resolved_job_key, body_text FROM unmatched_messages "
+        "WHERE resolved_job_key IS NOT NULL AND body_text LIKE ?",
+    ):
+        for (job_key, body) in conn.execute(sql, (pattern,)):
+            key = linkedin_thread_key(body)
+            if job_key and key and (not thread_key or key == thread_key):
+                holders.setdefault(key, set()).add(job_key)
+    if not holders:
+        return {}
+    live = {r[0] for r in conn.execute("SELECT normalized_key FROM job_leads WHERE deleted_at IS NULL")}
+    return {key: keys & live for key, keys in holders.items() if keys & live}
+
+
 def find_job_by_linkedin_thread(conn: sqlite3.Connection, thread_key: str) -> str | None:
     """The job_key already holding this LinkedIn conversation (a logged
     conversation or a resolved unmatched message), only when exactly one
@@ -2491,27 +2513,7 @@ def find_job_by_linkedin_thread(conn: sqlite3.Connection, thread_key: str) -> st
     left for a human."""
     if not thread_key:
         return None
-    pattern = f"%linkedin.com/messaging/thread/{thread_key}%"
-    keys: set[str] = set()
-    for (job_key, body) in conn.execute(
-        "SELECT job_key, body_text FROM job_conversations WHERE body_text LIKE ?", (pattern,)
-    ):
-        if job_key and linkedin_thread_key(body) == thread_key:
-            keys.add(job_key)
-    for (job_key, body) in conn.execute(
-        "SELECT resolved_job_key, body_text FROM unmatched_messages "
-        "WHERE resolved_job_key IS NOT NULL AND body_text LIKE ?",
-        (pattern,),
-    ):
-        if job_key and linkedin_thread_key(body) == thread_key:
-            keys.add(job_key)
-    live = {
-        k
-        for k in keys
-        if conn.execute(
-            "SELECT 1 FROM job_leads WHERE normalized_key = ? AND deleted_at IS NULL", (k,)
-        ).fetchone()
-    }
+    live = linkedin_thread_holders(conn, thread_key).get(thread_key, set())
     return next(iter(live)) if len(live) == 1 else None
 
 

@@ -90,6 +90,8 @@ def test_sys3_only_top_level_entry_points_take_the_lock():
         "scripts/triage_imap_now.py",
         # Always started detached (card_patch.spawn_card_refresh); it waits for the lock.
         "scripts/refresh_lead_card.py",
+        # Run by hand; a --write import is a whole run of its own.
+        "scripts/import_linkedin_export.py",
         "scripts/with_db_lock.py",
         "src/job_tracker/pipeline/db_lock.py",
     }

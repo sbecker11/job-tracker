@@ -216,6 +216,23 @@ on a LinkedIn reply, click **Reply sent** on that lead’s row (next to
 `replysent://run`) to run the same fast mailbox tick immediately instead of
 waiting for the 3-minute LaunchAgent.
 
+**Backfill both sides of every LinkedIn thread.** LinkedIn never emails what
+you send, so the pipeline only sees the recruiter's side. LinkedIn's own data
+export has both. Request it by hand (LinkedIn → Settings → Data privacy → Get
+a copy of your data → tick **Messages**), download the zip LinkedIn emails a
+link to, then:
+
+```bash
+python scripts/import_linkedin_export.py ~/Downloads/<export>.zip            # dry run: counts only
+python scripts/import_linkedin_export.py ~/Downloads/<export>.zip --details  # dry run: one line per conversation
+python scripts/import_linkedin_export.py ~/Downloads/<export>.zip --write    # import
+```
+
+A dry run opens the database read-only. A conversation that matches no lead,
+or more than one, is listed and skipped; nothing ever creates a lead.
+Importing the same file again, or a later export, adds only what is new.
+Rules: `docs/REQUIREMENTS.md` LOG-6 and MAT-7.
+
 Every table also shows an **Age (days)** column (days since `first_seen`)
 and defaults to oldest-first sort — a lead's value decays the longer it
 sits unreviewed (the posting may fill, the JD may go stale), so the
