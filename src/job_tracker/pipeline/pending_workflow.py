@@ -337,9 +337,9 @@ def _is_status_note(conv) -> bool:
     return not (conv["message_id"] or "").strip() and (conv["summary"] or "").strip().lower().startswith("status:")
 
 
-def unanswered_personal_message(conn, job_key: str):
-    """The newest personal recruiter message on this lead that Shawn has not
-    answered, or None. The one owner of that decision (REQUIREMENTS LIFE-8).
+def personal_recruiter_messages(conn, job_key: str, convs: list | None = None) -> list:
+    """Every personal recruiter message on this lead, in stored order. The
+    one owner of "personal" (REQUIREMENTS LIFE-8).
 
     Personal is narrower than `_human_inbound_conversations`, which also
     counts job-board alert mail on digest leads. The lead needs a human
@@ -348,7 +348,7 @@ def unanswered_personal_message(conn, job_key: str):
     no-reply sender. On top of that, either the message came by LinkedIn,
     call or text, or the lead itself is personal: marked direct recruiter
     outreach, or with a source label in `PERSONAL_SOURCE_LABELS`.
-    Unanswered means no outbound message is newer.
+    `convs`: the lead's conversations, when the caller already read them.
     """
     lead = conn.execute(
         "SELECT source_label, direct_recruiter_outreach FROM job_leads "
@@ -356,8 +356,9 @@ def unanswered_personal_message(conn, job_key: str):
         (job_key,),
     ).fetchone()
     if lead is None:
-        return None
-    convs = list(list_job_conversations(conn, job_key))
+        return []
+    if convs is None:
+        convs = list(list_job_conversations(conn, job_key))
     lead_is_personal = lead["direct_recruiter_outreach"] == 1 or _is_personal_source(lead["source_label"])
     candidates = [
         c
@@ -365,7 +366,7 @@ def unanswered_personal_message(conn, job_key: str):
         if not _is_status_note(c) and (lead_is_personal or (c["channel"] or "").strip().lower() in _PERSONAL_CHANNELS)
     ]
     if not candidates or not _has_human_recruiter_on_file(conn, job_key):
-        return None
+        return []
     sender = {
         r["id"]: r["email"] or ""
         for r in conn.execute(
@@ -374,7 +375,18 @@ def unanswered_personal_message(conn, job_key: str):
             (job_key,),
         )
     }
-    personal = [c for c in candidates if not _is_automated_sender(sender.get(c["id"], ""))]
+    return [c for c in candidates if not _is_automated_sender(sender.get(c["id"], ""))]
+
+
+def unanswered_personal_message(conn, job_key: str, convs: list | None = None):
+    """The newest personal recruiter message on this lead that Shawn has not
+    answered, or None. The one owner of that decision (REQUIREMENTS LIFE-8).
+    Personal is `personal_recruiter_messages`; unanswered means no outbound
+    message is newer. `convs`: the lead's conversations, when already read.
+    """
+    if convs is None:
+        convs = list(list_job_conversations(conn, job_key))
+    personal = personal_recruiter_messages(conn, job_key, convs)
     if not personal:
         return None
     newest = max(personal, key=lambda c: _sort_time(c["occurred_at"]))
