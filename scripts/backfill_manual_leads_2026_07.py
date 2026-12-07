@@ -83,7 +83,9 @@ def _ingest(
         JobConversation(
             job_key=key,
             contact_id=contact_id,
-            direction="inbound" if status != "applied" else "outbound",
+            # An application sent ("still_waiting" -> applied) is the candidate's
+            # own message; a rejection, interview or closed req came from them.
+            direction="outbound" if stage == "applied" else "inbound",
             summary=summary,
             occurred_at=when,
         ),
