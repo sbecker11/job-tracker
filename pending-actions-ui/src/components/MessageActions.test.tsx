@@ -371,6 +371,18 @@ describe('MessageActions: Send message', () => {
     expect(host.querySelector('.send-how')).toBeNull()
   })
 
+  it('does not say nothing was found when there is a text route but nothing to open yet', async () => {
+    // Manage Lead builds the SendText link from the message, so an empty box has none.
+    const empty = await compose({ route: TEXT, selfLogHref: '', initial: '' })
+    const off = button(empty, 'Send message')
+    expect(off.tagName).toBe('SPAN')
+    expect(off.title).toBe('Write the message first')
+    cleanup()
+    const noLink = await compose({ route: TEXT })
+    await click(button(noLink, 'Copy message'))
+    expect(button(noLink, 'Send message').title).toBe('No send link for text here; send it yourself, then click Message sent?')
+  })
+
   it('says next to the buttons what the route opens', async () => {
     const mail = await compose({ route: EMAIL })
     expect(mail.querySelector('.send-how')?.textContent).toBe('opens email, filled in')
@@ -440,6 +452,21 @@ describe('MessageActions: Message sent?', () => {
     cleanup()
     const doneWithLink = await compose({ onMessageSent, messageSentDone: true, messageSentHref: LOG_HREF })
     expect((button(doneWithLink, 'Message sent ✓') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('cannot be clicked again while the caller is still logging a message that has a log link', async () => {
+    // The row was scrolled away and back while its reply is being recorded:
+    // the button reads "Logging…" from the caller's flag alone.
+    const request = vi.fn(async () => jsonResponse({ ok: true }))
+    vi.stubGlobal('fetch', request)
+    const onMessageSent = vi.fn()
+    const host = await compose({ messageSentHref: LOG_HREF, onMessageSent, messageSentBusy: true })
+    const waiting = button(host, 'Logging…') as HTMLButtonElement
+    expect(waiting.disabled).toBe(true)
+    await click(waiting)
+    await flush()
+    expect(request).not.toHaveBeenCalled()
+    expect(onMessageSent).not.toHaveBeenCalled()
   })
 
   it('posts a log link to the page server, waits, then marks the message sent', async () => {

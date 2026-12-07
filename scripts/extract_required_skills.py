@@ -160,7 +160,14 @@ def main(argv: list[str] | None = None) -> int:
             if result is None:
                 continue
             spent += result.cost_usd or 0
-            save(result)
+            try:
+                save(result)
+            except BaseException:
+                # The run ends here (a busy --lock is meant to fail loudly). Leads
+                # still queued must not reach the LLM while the pool winds down:
+                # nothing would save what they cost.
+                stop.set()
+                raise
             req = sum(1 for s in result.skills if s.importance == "required")
             print(
                 f"[{i}/{len(todo)}] {lead['company']} — {lead['title']}: "

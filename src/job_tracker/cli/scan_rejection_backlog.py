@@ -11,6 +11,7 @@ Dry-run by default; `--apply --yes` writes after explicit confirmation.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -42,6 +43,25 @@ DEFAULT_QUERY = (
     "-label:JobTracker/PURSUE -label:JobTracker/NEEDS_REVIEW "
     "-label:JobTracker/Linked -label:JobTracker/NeedsFollowup"
 )
+
+
+def _processed_lead_keys(conn, message_id: str) -> list[str]:
+    """Lead keys triage recorded for this message (`processed_messages.lead_keys`,
+    a JSON list written by `store.record_message_processed`); [] when the message
+    was never processed, has no linked lead, or the stored value is unreadable."""
+    row = conn.execute(
+        "SELECT lead_keys FROM processed_messages WHERE message_id = ?",
+        (message_id,),
+    ).fetchone()
+    if row is None:
+        return []
+    try:
+        keys = json.loads(row["lead_keys"] or "[]")
+    except (TypeError, json.JSONDecodeError):
+        return []
+    if not isinstance(keys, list):
+        return []
+    return [k for k in keys if isinstance(k, str) and k.strip()]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -90,16 +110,13 @@ def main(argv: list[str] | None = None) -> int:
             tier = ""
             status_before = None
 
-            # Prefer existing processed link if present.
-            row = conn.execute(
-                "SELECT lead_keys FROM processed_messages WHERE message_id = ?",
-                (message_id,),
-            ).fetchone()
-            if row and row["lead_keys"]:
-                keys = [k.strip() for k in (row["lead_keys"] or "").split(",") if k.strip()]
-                if keys:
-                    job_key = keys[0]
-                    tier = "processed_lead_keys"
+            # Prefer the lead triage already linked this message to. An empty
+            # list (archived as SKIP before any lead match ran) goes on to the
+            # matcher: that is the mail this scan exists for.
+            keys = _processed_lead_keys(conn, message_id)
+            if keys:
+                job_key = keys[0]
+                tier = "processed_lead_keys"
             else:
                 outcome = match_message_to_job(
                     conn,
@@ -162,8 +179,6 @@ def main(argv: list[str] | None = None) -> int:
         conn.close()
 
     if args.json:
-        import json
-
         print(json.dumps({"proposed": len(proposals), "items": proposals}, indent=2))
         return 0
 

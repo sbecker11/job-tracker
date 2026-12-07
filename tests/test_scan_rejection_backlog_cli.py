@@ -19,6 +19,7 @@ from job_tracker.pipeline.store import (
     connect,
     get_lead_status,
     list_job_conversations,
+    record_message_processed,
     upsert_lead,
 )
 
@@ -267,3 +268,57 @@ def test_llm_fallback_flag_reaches_the_matcher(db, tmp_path, monkeypatch, capsys
 
     assert seen == [{"id": "g-rej-nobody", "direction": "inbound", "use_llm_fallback": expected}]
     assert "Found 0 rejection(s)" in capsys.readouterr().out
+
+
+def _mark_processed(db, message_id: str, lead_keys: list[str]) -> None:
+    conn = connect(db)
+    record_message_processed(conn, message_id, outcome="SKIP", lead_keys=lead_keys, label_applied="JobTracker/SKIP")
+    conn.close()
+
+
+def test_a_rejection_triage_already_linked_advances_that_lead(db, tmp_path, monkeypatch, capsys):
+    # Triage stores processed_messages.lead_keys as a JSON list. The mail is on
+    # a thread no lead knows, so only the stored link can find the lead.
+    acme = _lead_on_thread(db, company="Acme", title="Data Engineer", thread="t-acme")
+    _mark_processed(db, "g-rej-acme", [acme])
+    _install(monkeypatch, [_rejection("g-rej-acme", "t-other")])
+
+    assert cli.main(_args(db, tmp_path, "--apply", "--yes")) == 0
+
+    out = capsys.readouterr().out
+    assert f"{acme}  [applied]  processed  via processed_lead_keys" in out
+    conn = connect(db)
+    assert get_lead_status(conn, acme) == "rejected"
+    assert [c["message_id"] for c in list_job_conversations(conn, acme)] == ["first-t-acme", "g-rej-acme"]
+    assert conn.execute("SELECT COUNT(*) FROM job_conversations WHERE job_key != ?", (acme,)).fetchone()[0] == 0
+    conn.close()
+
+
+def test_a_rejection_triage_skipped_without_a_lead_is_still_matched(db, tmp_path, monkeypatch, capsys):
+    # The case the scan exists for: mail archived as SKIP before any lead match
+    # ran is recorded with an empty list, and must go through the matcher.
+    acme = _lead_on_thread(db, company="Acme", title="Data Engineer", thread="t-acme")
+    _mark_processed(db, "g-rej-acme", [])
+    _install(monkeypatch, [_rejection("g-rej-acme", "t-acme")])
+
+    assert cli.main(_args(db, tmp_path, "--json")) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert [(i["jobKey"], i["matchTier"], i["alreadyProcessed"]) for i in payload["items"]] == [
+        (acme, "thread_id", True)
+    ]
+
+
+def test_an_unreadable_stored_link_falls_back_to_the_matcher(db, tmp_path, monkeypatch, capsys):
+    acme = _lead_on_thread(db, company="Acme", title="Data Engineer", thread="t-acme")
+    _mark_processed(db, "g-rej-acme", [])
+    conn = connect(db)
+    conn.execute("UPDATE processed_messages SET lead_keys = 'not json' WHERE message_id = 'g-rej-acme'")
+    conn.commit()
+    conn.close()
+    _install(monkeypatch, [_rejection("g-rej-acme", "t-acme")])
+
+    assert cli.main(_args(db, tmp_path, "--json")) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert [(i["jobKey"], i["matchTier"]) for i in payload["items"]] == [(acme, "thread_id")]

@@ -509,6 +509,24 @@ describe('Manage Lead form: several contacts on one lead', () => {
     expect(host.textContent).not.toContain('Sam, oldest: first pitch.')
   })
 
+  it('Save contact follows the contact that is picked, not the one the form opened with', async () => {
+    const host = await form({ message: target(), reply: reply(), senders: senders() })
+    expect(field(host, 'Name').value).toBe('Sam Example')
+    await choose(field<HTMLSelectElement>(host, 'Sender/contact:'), '12')
+    // Robin's own newest message carries a direct address; Sam's name must be gone.
+    expect(field(host, 'Name').value).toBe('Robin Example')
+    await type(field(host, 'Phone'), '801-555-0177')
+    expect(Object.fromEntries(params(button(host, 'Save contact')))).toEqual({
+      key: KEY,
+      contact_name: 'Robin Example',
+      contact_phone: '801-555-0177',
+      contact_role: 'recruiter',
+    })
+    await choose(field<HTMLSelectElement>(host, 'Sender/contact:'), '11')
+    expect(field(host, 'Name').value).toBe('Sam Example')
+    expect(field(host, 'Phone').value).toBe('')
+  })
+
   it('labels each contact with their role and when they last wrote', async () => {
     const list = senders()
     list[1].latestAt = 'yesterday'

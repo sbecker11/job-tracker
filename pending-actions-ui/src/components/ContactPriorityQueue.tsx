@@ -3,7 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { ChannelBadge } from './ChannelBadge'
 import { DuplicateBadge } from './DuplicateBadge'
 import type { DeclineReason } from '../types'
-import { LEAD_STATUS_OPTIONS, ManageLeadForm, stepBadge, type MessageTarget } from './ManageLeadStatus'
+import { CLOSED_STATUSES, LEAD_STATUS_OPTIONS, ManageLeadForm, stepBadge, type MessageTarget } from './ManageLeadStatus'
 import {
   EMPTY_REPLY_PLAN,
   formatDecidedAt,
@@ -82,6 +82,8 @@ function clarifySentProps(
     onLeadActioned?: (itemId: string, hide: boolean) => void
     acknowledged: boolean
     busy: boolean
+    /** The page is regenerating, scanning or checking the inbox: it drops a scan request. */
+    pageBusy: boolean
   },
 ): Pick<MessageActionsProps, 'messageSentHref' | 'onMessageSent' | 'messageSentDone' | 'messageSentBusy'> {
   if (ctx.recordable && item.messageId) {
@@ -102,7 +104,9 @@ function clarifySentProps(
     }
   }
   return {
-    onMessageSent: ctx.onReplySent ? () => ctx.onReplySent!(item) : undefined,
+    // Off while the page is busy: App ignores the request then, and the
+    // button would show a tick for a Sent scan that never ran.
+    onMessageSent: ctx.onReplySent && !ctx.pageBusy ? () => ctx.onReplySent!(item) : undefined,
     messageSentDone: ctx.acknowledged,
     messageSentBusy: ctx.busy,
   }
@@ -210,6 +214,7 @@ interface Props {
   /** Ack keys whose RecordReply confirm hasn't come back yet. */
   replyRecordPending?: Record<string, number>
   replyScanningId?: string
+  /** App's `busy`: a Sent-scan request made now would be dropped. */
   replyScanBusy?: boolean
   /** Switch to the Duplicates filter, focused on this lead's group. */
   onViewDuplicates?: (normalizedKey: string, firstDuplicateKey?: string) => void
@@ -232,7 +237,7 @@ interface Props {
 
 const NO_DECLINE_REASONS: DeclineReason[] = []
 /** Statuses that take a lead off the action list, so Apply hides its row at once. */
-const CLOSING_STATUSES = new Set(['skipped', 'rejected', 'deleted', 'unavailable'])
+const CLOSING_STATUSES = new Set(CLOSED_STATUSES)
 
 function reopenUrl(item: ContactPriorityItem): string | null {
   if (!item.normalizedKey) return null
@@ -257,6 +262,7 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
   replySentDone = {},
   replyRecordPending = {},
   replyScanningId = '',
+  replyScanBusy = false,
   onViewDuplicates,
   onJumpToSurvivor,
   highlightKey,
@@ -278,9 +284,19 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
   // Clears a stale search term when a jump-to-lead arrives for a row the
   // current query would otherwise hide (2026-08-19, same pattern as
   // ArchivedLeadsPanel's highlight-vs-filter reset below).
+  // `items` is a dependency so a jump whose row only arrives with the next
+  // refresh still clears the search; `clearedForJump` makes that happen once
+  // per jump, so a refresh during the highlight does not wipe what was typed
+  // after it.
+  const clearedForJump = useRef<string | null>(null)
   useEffect(() => {
-    if (!highlightKey) return
+    if (!highlightKey) {
+      clearedForJump.current = null
+      return
+    }
+    if (clearedForJump.current === highlightKey) return
     if (!items.some((item) => item.normalizedKey === highlightKey)) return
+    clearedForJump.current = highlightKey
     setQuery('')
   }, [highlightKey, items])
 
@@ -750,6 +766,7 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
                     onLeadActioned,
                     acknowledged: replyAcknowledged,
                     busy: replyScanning || replyRecording,
+                    pageBusy: replyScanBusy,
                   })}
                 />
                 {!item.normalizedKey && item.messageId && declineReasons.length > 0 && (

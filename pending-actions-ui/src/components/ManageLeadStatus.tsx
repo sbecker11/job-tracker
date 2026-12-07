@@ -53,8 +53,9 @@ const RECORD_STATUSES = [
   'deleted',
 ]
 /** Off-ramps that Reopen can undo; New / Pursued / Package generated are
- * pipeline-owned and not offered in the menu. */
-const CLOSED_STATUSES = ['skipped', 'rejected', 'deleted', 'unavailable', 'hired']
+ * pipeline-owned and not offered in the menu. These are also the statuses
+ * that take a lead off the action list (the queue hides the row on Apply). */
+export const CLOSED_STATUSES = ['skipped', 'rejected', 'deleted', 'unavailable', 'hired']
 
 function statusLabel(value: string): string {
   return LEAD_STATUS_OPTIONS.find((o) => o.value === value)?.label || value
@@ -523,7 +524,14 @@ export function ManageLeadForm({
                     Call {target.sender.name?.split(/\s+/)[0] || phone}
                   </a>
                 )}
-                <SenderSearch sender={target.sender} normalizedKey={normalizedKey} onSaved={onApplied} />
+                {/* Keyed by contact: the fields are filled once from the sender, so a
+                    newly picked contact must start them again, not keep the last one's. */}
+                <SenderSearch
+                  key={senderId ?? ''}
+                  sender={target.sender}
+                  normalizedKey={normalizedKey}
+                  onSaved={onApplied}
+                />
               </div>
             </details>
             {!inThread && (

@@ -83,8 +83,16 @@ def _snippet(text: str) -> str:
     return collapsed[: _SNIPPET_LEN - 1] + "…"
 
 
+# Every LIKE below is written with this, so `%`, `_` and a backslash typed into the
+# search box are looked for as themselves (see `_like`).
+_LIKE = "LIKE ? ESCAPE '\\'"
+
+
 def _like(query: str) -> str:
-    return f"%{query.lower().strip()}%"
+    text = query.lower().strip()
+    for ch in ("\\", "%", "_"):
+        text = text.replace(ch, "\\" + ch)
+    return f"%{text}%"
 
 
 def imap_search_criteria(query: str) -> str:
@@ -225,7 +233,7 @@ def search_db(
         columns = _table_columns(conn, table)
         if not columns or key_col not in columns:
             continue
-        where = " OR ".join(f"lower(ifnull({col}, '')) LIKE ?" for col in columns)
+        where = " OR ".join(f"lower(ifnull({col}, '')) {_LIKE}" for col in columns)
         params: list[str] = [like] * len(columns)
         try:
             rows = conn.execute(f"SELECT * FROM {table} WHERE {where}", params).fetchall()
@@ -250,7 +258,7 @@ def search_db(
 
     unmatched_cols = _table_columns(conn, "unmatched_messages")
     if unmatched_cols:
-        where = " OR ".join(f"lower(ifnull({col}, '')) LIKE ?" for col in unmatched_cols)
+        where = " OR ".join(f"lower(ifnull({col}, '')) {_LIKE}" for col in unmatched_cols)
         try:
             unmatched_rows = conn.execute(
                 f"SELECT * FROM unmatched_messages WHERE {where}",
@@ -293,7 +301,7 @@ def search_db(
 
     processed_cols = _table_columns(conn, "processed_messages")
     if processed_cols:
-        where = " OR ".join(f"lower(ifnull({col}, '')) LIKE ?" for col in processed_cols)
+        where = " OR ".join(f"lower(ifnull({col}, '')) {_LIKE}" for col in processed_cols)
         try:
             processed_rows = conn.execute(
                 f"SELECT * FROM processed_messages WHERE {where}",
@@ -639,7 +647,10 @@ def search_imap_folders(query: str, *, account: ImapAccount | None = None) -> li
                 continue
             if status != "OK":
                 continue
-            status, data = imap.search(None, criteria)
+            # UID SEARCH, to pair with fetch_message's UID FETCH: plain SEARCH
+            # answers with sequence numbers, which stop matching UIDs as soon
+            # as mail has been moved out of the folder.
+            status, data = imap.uid("SEARCH", None, criteria)
             if status != "OK" or not data or data[0] is None:
                 continue
             uids = [u.decode() for u in data[0].split() if u]

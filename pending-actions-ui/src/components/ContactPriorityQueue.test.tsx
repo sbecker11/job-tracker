@@ -729,6 +729,39 @@ describe('ContactPriorityQueue jump to a lead', () => {
     )
   })
 
+  it('keeps what is typed after the jump when the page data refreshes during the highlight', async () => {
+    const view = await show(three(), { highlightKey: GLOBEX_KEY })
+    await type(searchBox(view.host), 'acme')
+    expect(rows(view.host)).toHaveLength(1)
+
+    // A background refresh hands over a new list while the row is still highlighted.
+    await view.rerender(queue(three(), { highlightKey: GLOBEX_KEY }))
+    expect(searchBox(view.host).value).toBe('acme')
+    expect(rows(view.host)).toHaveLength(1)
+  })
+
+  it('still drops the search when the lead being jumped to arrives with a later refresh', async () => {
+    const view = await show(three().filter((i) => i.normalizedKey !== GLOBEX_KEY))
+    await type(searchBox(view.host), 'acme')
+
+    await view.rerender(
+      queue(
+        three().filter((i) => i.normalizedKey !== GLOBEX_KEY),
+        { highlightKey: GLOBEX_KEY },
+      ),
+    )
+    expect(searchBox(view.host).value).toBe('acme')
+    await view.rerender(queue(three(), { highlightKey: GLOBEX_KEY }))
+    expect(searchBox(view.host).value).toBe('')
+
+    // A second jump to the same lead, after the highlight ended, clears again.
+    await type(searchBox(view.host), 'acme')
+    await view.rerender(queue(three()))
+    expect(searchBox(view.host).value).toBe('acme')
+    await view.rerender(queue(three(), { highlightKey: GLOBEX_KEY }))
+    expect(searchBox(view.host).value).toBe('')
+  })
+
   it('keeps the search and starts at the top when the highlighted lead is not in this slice', async () => {
     const items = three()
     const view = await show(items)
@@ -926,6 +959,7 @@ describe('ContactPriorityQueue Manage lead', () => {
     ['rejected', true],
     ['deleted', true],
     ['unavailable', true],
+    ['hired', true],
     ['applied', false],
     ['interviewing', false],
   ])('applies "%s" through the lead-status helper and reports whether the row should go (%s)', async (status, hide) => {
@@ -1279,6 +1313,24 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
 
     await view.rerender(queue(items))
     expect((button(view.host, 'Message sent?') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('keeps Message sent off while the page is busy, because the page would ignore the scan request', async () => {
+    // App drops onReplySent while it is regenerating, scanning another row or
+    // checking the inbox; a click then must not show a tick for a scan that never ran.
+    const onReplySent = vi.fn()
+    const items = unmatched({ channel: 'email', messageId: 'gmail:abc123', replyPlan: PAT_EMAIL_PLAN })
+    const view = await show(items, { onReplySent, replyScanningId: 'some-other-row', replyScanBusy: true })
+    await click(button(view.host, 'Show steps'))
+    const off = button(view.host, 'Message sent?') as HTMLButtonElement
+    expect(off.disabled).toBe(true)
+    await click(off)
+    expect(onReplySent).not.toHaveBeenCalled()
+    expect(findButton(view.host, 'Message sent ✓')).toBeUndefined()
+
+    await view.rerender(queue(items, { onReplySent }))
+    await click(button(view.host, 'Message sent?'))
+    expect(onReplySent).toHaveBeenCalledTimes(1)
   })
 
   it('locks Message sent by the reply id when the pitch has no message id', async () => {

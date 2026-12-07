@@ -54,15 +54,22 @@ const THEY_SAID = {
   rate: /\$\s?\d/,
   jd: /\b(?:responsibilities|requirements|qualifications|must[- ]have|required skills|what you.?ll do)\b/i,
 }
+// "resume", "résumé" (either accent optional, typed as one character or as e + a
+// combining accent) or "cv", as a whole word. The end of the word is a lookahead
+// because JavaScript's \b only knows ASCII letters: after "é" it never matches.
+const RESUME_WORD = String.raw`\b(?:r[eé]\u0301?sum[eé]\u0301?|cv)(?![\p{L}\p{M}\p{N}_])`
 const THEY_ASKED = {
   rate: /\b(?:your (?:expected |desired )?rate|expect(?:ed|ation)s?\s*(?:rate|salary)|rate expectations?|salary expectations?|expectation rate)\b/i,
   call: /\b(?:good time|time to (?:talk|chat|connect|speak)|(?:a|quick) call|your availability|schedule)\b[^\n]*\?|\b(?:available|free) (?:to|for) (?:a )?(?:call|chat|talk)/i,
-  resume: /\b(?:resume|résumé|cv)\b[^\n]*\?|\bsend (?:me |over )?(?:your|an updated|the latest) (?:resume|résumé|cv)\b/i,
+  resume: new RegExp(
+    String.raw`${RESUME_WORD}[^\n]*\?|\bsend (?:me |over )?(?:your|an updated|the latest) ${RESUME_WORD}`,
+    'iu',
+  ),
 }
 const REPLY_COVERS = {
   rate: /\b(?:rate|range|band|compensation)\b/i,
   call: /\b(?:talk|call|time|chat|speak|phone)\b/i,
-  resume: /\b(?:resume|résumé|cv)\b/i,
+  resume: new RegExp(RESUME_WORD, 'iu'),
 }
 
 // "Hi Ann," and "Hello, Dr. Lee." — group 2 is the name.
