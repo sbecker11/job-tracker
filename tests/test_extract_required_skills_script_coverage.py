@@ -437,3 +437,34 @@ def test_busy_lock_raises_and_nothing_is_saved(db_path, tmp_path, monkeypatch):
 
     assert _extraction_keys(db_path) == []
     assert _skill_rows(db_path) == {}
+
+
+def test_busy_lock_stops_the_llm_calls_still_queued(db_path, tmp_path, monkeypatch):
+    # A result that cannot be saved ends the run. The leads queued behind it
+    # must not be sent to the paid LLM on the way out: nothing would save them.
+    import threading
+
+    for n in range(6):
+        _seed(db_path, f"Company{n}")
+    lock_path = tmp_path / "db.lock"
+    never = threading.Event()
+
+    class _SlowAfterFirst(_FakeExtract):
+        def __call__(self, **kwargs):
+            if self.calls:
+                never.wait(timeout=0.3)  # an LLM call takes time; the first one is back already
+            return super().__call__(**kwargs)
+
+    fake = _SlowAfterFirst()
+    monkeypatch.setattr(script, "extract_required_skills", fake)
+    held = db_lock.try_acquire(lock_path)
+    assert held is not None
+    try:
+        with pytest.raises(RuntimeError, match="could not acquire"):
+            script.main(_args(db_path, "--apply", "--no-docx", "--lock", str(lock_path), "--lock-wait", "0"))
+    finally:
+        db_lock.release(held)
+
+    # The first call, and at most the one already in flight when the save failed.
+    assert len(fake.calls) <= 2
+    assert _extraction_keys(db_path) == []
