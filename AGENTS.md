@@ -53,6 +53,7 @@ CLAUDE.md dealbreaker / skills framework changes.
 - Dismiss LinkedIn reply card: `tools/dismiss-linkedin-reply/install.sh` → `dlr://dismiss?kind=lead|unmatched&key=...&message_id=...`
 - Mark résumé package sent: `tools/mark-package-sent/install.sh` → `mps://mark?key=...`
 - React pending-actions UI: `pending-actions-ui/` — `tools/pending-actions-ui-server/install.sh` starts Vite at login/reboot (`http://127.0.0.1:3174/`) plus the find-mail API on `:3175`, **and installs every URL handler above**; or manually `python scripts/render_pending_actions.py --no-rescore` then `cd pending-actions-ui && npm run dev` (stage strip: Clarify → Send résumé → Wait → Decide/apply). **Conversations** (second view) lists every recruiter thread, LinkedIn and email, with a message form that logs what is sent; it reads `GET /api/conversations` on the `:3175` API, so restart that API after changing `pipeline/conversations.py` (REQUIREMENTS CONV-1 to CONV-5). **Find JD email** searches every lead (all statuses), every `leads.db` field, résumé-package files, and Spexture IMAP across all folders.
+- Coverage report (`http://127.0.0.1:3174/coverage-report.html`): `cd pending-actions-ui && npm run coverage` runs the Python suite and the page tests with coverage, then `scripts/render_coverage_report.py` rewrites the page. Tests only; it does not touch `var/leads.db`.
 
 Prefer `python-docx` via this repo’s `.venv` (+ `letter_style.apply_template_styles`)
 when generating packages from scratch.
