@@ -105,3 +105,13 @@ export function findButton(root: ParentNode, label: string): HTMLElement | undef
 export function jsonResponse(body: unknown, ok = true, status = 200): Response {
   return { ok, status, json: async () => body, text: async () => JSON.stringify(body) } as Response
 }
+
+/** Set the page address. happy-dom starts on localhost, which the page takes to
+ * mean "this browser is on the server Mac" (lib/links isClientOnServer), so folder
+ * links become revealfolder:// helpers. Call `setPageUrl(OFFICE_URL)` in beforeEach
+ * for the smb:// links a browser on another machine gets. */
+export const OFFICE_URL = 'http://office.test:3174/'
+export const SERVER_URL = 'http://127.0.0.1:3174/'
+export function setPageUrl(url: string): void {
+  ;(window as unknown as { happyDOM: { setURL: (u: string) => void } }).happyDOM.setURL(url)
+}
