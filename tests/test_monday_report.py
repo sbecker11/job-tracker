@@ -53,7 +53,7 @@ def test_build_monday_snapshot_counts(tmp_path: Path):
             "JD text here",
         ),
     )
-    pkg = output / "Acme" / "Senior Engineer"
+    pkg = output / "Acme" / "Senior_Engineer"  # as llm_apply names it
     pkg.mkdir(parents=True)
     (pkg / "Shawn_Becker_Resume_Acme.docx").write_bytes(b"PK")
     (pkg / "Shawn_Becker_Cover_Letter_Acme.docx").write_bytes(b"PK")

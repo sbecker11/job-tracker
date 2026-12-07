@@ -18,6 +18,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from job_tracker.pipeline.pending_workflow import _package_folder_abs
 from job_tracker.pipeline.store import (
     DEFAULT_DB_PATH,
     connect,
@@ -42,19 +43,16 @@ def _age_days(iso: str | None, now: datetime) -> int:
     return max(0, (now - seen).days)
 
 
-def _has_resume_and_cover(folder: Path) -> bool:
-    if not folder.is_dir():
-        return False
-    names = [p.name.lower() for p in folder.glob("*.docx")]
-    return any("resume" in n for n in names) and any("cover" in n for n in names)
+def _package_on_disk(conn, output_root: Path, company: str, title: str) -> tuple[str, bool]:
+    """(package folder, résumé and cover letter both on disk) for one lead.
 
-
-def _package_folder(output_root: Path, company: str, title: str) -> Path:
-    # Matches llm_apply folder convention: Company/Title/
-    def _safe(s: str) -> str:
-        return "".join(c if c.isalnum() or c in " ._-" else "_" for c in (s or "")).strip() or "_"
-
-    return output_root / _safe(company) / _safe(title)
+    The folder name and the layouts tried are decided in one place,
+    `pending_workflow._package_folder_abs` (spaces become underscores, as
+    `llm_apply` writes them), so this report and the Pending Actions cards agree."""
+    company = (company or "").strip()
+    if not company:
+        return "", False
+    return _package_folder_abs(conn, company=company, title=(title or "").strip() or company, output_root=output_root)
 
 
 def _schedule_health(state_dir: Path, *, now: datetime) -> dict:
@@ -142,15 +140,15 @@ def build_monday_snapshot(
                 waiting.append(d)
 
             if status == "package_generated":
-                folder = _package_folder(output_root, d.get("company") or "", d.get("title") or "")
-                if _has_resume_and_cover(folder):
-                    d["package_folder"] = str(folder)
+                folder, ready = _package_on_disk(conn, output_root, d.get("company") or "", d.get("title") or "")
+                if ready:
+                    d["package_folder"] = folder
                     packages_ready.append(d)
 
             llm_v = (d.get("llm_verdict") or "").strip().lower()
             if status in ("new", "pursued") and llm_v in ("review", "pursue"):
-                folder = _package_folder(output_root, d.get("company") or "", d.get("title") or "")
-                if llm_v == "review" or not _has_resume_and_cover(folder):
+                _, ready = _package_on_disk(conn, output_root, d.get("company") or "", d.get("title") or "")
+                if llm_v == "review" or not ready:
                     needs_decision.append(d)
 
             if status in ("new", "pursued", "package_generated", "applied", "following_up", "interviewing"):

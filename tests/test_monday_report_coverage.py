@@ -22,6 +22,7 @@ from job_tracker.cli.monday_report import (
     main,
     render_text,
 )
+from job_tracker.pipeline.llm_apply import _job_folder
 from job_tracker.pipeline.store import connect
 
 NOW = datetime(2026, 11, 2, 12, 0, 0, tzinfo=timezone.utc)
@@ -99,6 +100,27 @@ def test_pursue_lead_with_a_package_on_disk_needs_no_decision(env):
     (folder / "Cover_Letter_Initech.docx").write_bytes(b"PK")
 
     assert _snapshot(env)["counts"]["needsDecision"] == 0
+
+
+def test_a_package_for_a_multi_word_company_and_title_is_found(env):
+    # Packages are written by llm_apply with spaces turned into underscores and
+    # other punctuation dropped: <Company>/<Title>/ = Vandelay_Industries/Senior_Data_Engineer_Remote.
+    conn = connect(env.db)
+    _insert(conn, "Vandelay Industries", "Senior Data Engineer (Remote)", status="package_generated", llm_verdict="pursue")
+    _insert(conn, "Stark & Wayne", "Staff ML Engineer", llm_verdict="pursue", llm_match_pct=90.0)
+    conn.close()
+    for company, title in (("Vandelay Industries", "Senior Data Engineer (Remote)"), ("Stark & Wayne", "Staff ML Engineer")):
+        folder = _job_folder(env.output, company=company, title=title)
+        (folder / "Resume.docx").write_bytes(b"PK")
+        (folder / "Cover_Letter.docx").write_bytes(b"PK")
+
+    snap = _snapshot(env)
+
+    assert snap["counts"]["packagesReady"] == 1
+    assert snap["packagesReady"][0]["package_folder"] == str(
+        env.output / "Vandelay_Industries" / "Senior_Data_Engineer_Remote"
+    )
+    assert snap["counts"]["needsDecision"] == 0
 
 
 def test_top_list_is_ordered_by_likelihood_and_capped(env):
