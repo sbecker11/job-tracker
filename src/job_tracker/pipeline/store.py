@@ -18,15 +18,16 @@ from urllib.parse import parse_qs, urlparse
 
 from job_tracker.email.models import normalize_rfc_id
 from job_tracker.pipeline.models import (
+    company_identity,
+    fold_for_key,
     JobContact,
     JobConversation,
     JobDocument,
     JobLead,
     JobMeeting,
     JobOffer,
-    UnmatchedMessage,
-    fold_for_key,
     normalize_key,
+    UnmatchedMessage,
     utc_now_iso,
 )
 
@@ -481,8 +482,54 @@ def canonicalize_company_casing(conn: sqlite3.Connection, company: str) -> str:
     return company
 
 
+def same_posting_lead(conn: sqlite3.Connection, company: str, title: str) -> sqlite3.Row | None:
+    """The lead already on file for this posting when only the company's
+    spelling differs: same `company_identity`, same folded title, a different
+    key (REQUIREMENTS MAT-8). None when the exact key exists (nothing to
+    reconcile) or no such lead does.
+
+    With several candidates, a lead that is not deleted wins, then the one
+    with the most conversations, then the one seen first. A legacy row whose
+    stored names no longer fold to its own key is never returned, since taking
+    its names would not lead back to it."""
+    identity, folded_title = company_identity(company), fold_for_key(title)
+    if not identity or not folded_title:
+        return None
+    exact_key = normalize_key(company, title)
+    candidates = []
+    for row in conn.execute(
+        "SELECT normalized_key, company, title, status, deleted_at, first_seen FROM job_leads "
+        "WHERE normalized_key LIKE '%::' || ?",
+        (folded_title,),
+    ):
+        if row["normalized_key"] == exact_key:
+            return None
+        if fold_for_key(row["title"] or "") != folded_title or company_identity(row["company"] or "") != identity:
+            continue
+        if normalize_key(row["company"] or "", row["title"] or "") != row["normalized_key"]:
+            continue
+        candidates.append(row)
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+
+    def rank(row) -> tuple:
+        deleted = bool(row["deleted_at"]) or row["status"] == "deleted"
+        conversations = conn.execute(
+            "SELECT COUNT(*) FROM job_conversations WHERE job_key = ?", (row["normalized_key"],)
+        ).fetchone()[0]
+        return (deleted, -conversations, row["first_seen"] or "", row["normalized_key"])
+
+    return min(candidates, key=rank)
+
+
 def upsert_lead(conn: sqlite3.Connection, lead: JobLead) -> bool:
-    """Insert a new lead or refresh an existing one. Returns True if new."""
+    """Insert a new lead or refresh an existing one. Returns True if new.
+
+    The lead's company (and, for MAT-8, title) may be rewritten to the
+    spelling already on file, so read `lead.normalized_key` after this call,
+    not before."""
     # Canonicalize *before* the existence check so the key we look up is the
     # same key we would insert. (canonicalize is fold-preserving by contract,
     # but doing it first also covers any future change to that contract.)
@@ -491,6 +538,16 @@ def upsert_lead(conn: sqlite3.Connection, lead: JobLead) -> bool:
     existing = conn.execute(
         "SELECT normalized_key, status FROM job_leads WHERE normalized_key = ?", (key,)
     ).fetchone()
+    if existing is None:
+        # MAT-8: the same posting under another spelling of the company
+        # ("Acme" / "Acme Group") is the lead already on file, not a new one.
+        # The lead object takes that lead's names, so the caller's
+        # `lead.normalized_key` after this call is the stored key.
+        same = same_posting_lead(conn, lead.company, lead.title)
+        if same is not None:
+            lead.company, lead.title = same["company"], same["title"]
+            key = lead.normalized_key
+            existing = same
 
     if existing is None:
         try:
@@ -1144,7 +1201,9 @@ def merge_leads(conn: sqlite3.Connection, *, keep_key: str, absorb_key: str) -> 
     Every CRM child row (contacts, conversations, documents, meetings,
     offers) currently under `absorb_key` is re-keyed to `keep_key`, and any
     `unmatched_messages.resolved_job_key` pointer is updated too, so nothing
-    is silently orphaned. The surviving `keep_key` row is enriched with
+    is silently orphaned. Leads marked a duplicate of the absorbed lead and
+    `processed_messages.lead_keys` are repointed too, and the absorbed lead's
+    extracted skills are dropped. The surviving `keep_key` row is enriched with
     whatever the absorbed row had that it didn't — the earlier of the two
     `first_seen`, the later of the two `last_seen`, summed `times_seen`, the
     absorbed row's `direct_recruiter_outreach` decision if the survivor was
@@ -1214,10 +1273,83 @@ def merge_leads(conn: sqlite3.Connection, *, keep_key: str, absorb_key: str) -> 
             (keep_key, absorb_key),
         ).rowcount,
     }
+    # Skills were extracted from the absorbed lead's own JD and messages; the
+    # surviving lead's inputs have just changed, so its next extraction run
+    # redoes them. Leaving these rows would point at a lead that is gone.
+    counts["skills"] = conn.execute("DELETE FROM lead_skills WHERE job_key = ?", (absorb_key,)).rowcount
+    conn.execute("DELETE FROM lead_skill_extractions WHERE job_key = ?", (absorb_key,))
+    # Leads marked a duplicate of the absorbed lead now point at the survivor.
+    conn.execute(
+        "UPDATE job_leads SET duplicate_of_key = NULL WHERE normalized_key = ? AND duplicate_of_key = ?",
+        (keep_key, absorb_key),
+    )
+    counts["duplicate_pointers"] = conn.execute(
+        "UPDATE job_leads SET duplicate_of_key = ? WHERE duplicate_of_key = ?", (keep_key, absorb_key)
+    ).rowcount
+    # processed_messages remembers which leads each mail produced (resync_labels
+    # re-derives a mail's label from them).
+    counts["processed_messages"] = 0
+    for row in conn.execute(
+        "SELECT message_id, lead_keys FROM processed_messages WHERE lead_keys LIKE ?",
+        (f"%{json.dumps(absorb_key)[1:-1]}%",),
+    ).fetchall():
+        try:
+            keys = json.loads(row["lead_keys"] or "[]")
+        except ValueError:
+            continue
+        if absorb_key not in keys:
+            continue
+        merged = list(dict.fromkeys(keep_key if k == absorb_key else k for k in keys))
+        conn.execute(
+            "UPDATE processed_messages SET lead_keys = ? WHERE message_id = ?",
+            (json.dumps(merged), row["message_id"]),
+        )
+        counts["processed_messages"] += 1
     conn.execute("DELETE FROM job_leads WHERE normalized_key = ?", (absorb_key,))
     conn.commit()
     counts["absorbed_lead"] = 1
     return counts
+
+
+def find_same_posting_pairs(conn: sqlite3.Connection) -> list[tuple[sqlite3.Row, sqlite3.Row]]:
+    """Pairs of leads that are one posting stored twice because the company
+    was spelled two ways (same `company_identity`, same folded title, MAT-8),
+    as `(keep, absorb)`. Read-only; `merge-leads --same-postings` lists them.
+
+    The lead to keep is the one that is not skipped, deleted or otherwise
+    closed, then the one with the most conversations, then the one seen first.
+    Legacy rows whose stored names no longer fold to their own key are left
+    out: they are a different problem."""
+    closed = {"skipped", "deleted", "rejected", "unavailable", "hired"}
+    groups: dict[tuple[str, str], list[sqlite3.Row]] = {}
+    for row in conn.execute(
+        "SELECT l.normalized_key, l.company, l.title, l.status, l.deleted_at, l.first_seen, "
+        "(SELECT COUNT(*) FROM job_conversations c WHERE c.job_key = l.normalized_key) AS conversations "
+        "FROM job_leads l"
+    ):
+        company, title = row["company"] or "", row["title"] or ""
+        if normalize_key(company, title) != row["normalized_key"]:
+            continue
+        identity, folded_title = company_identity(company), fold_for_key(title)
+        if identity and folded_title:
+            groups.setdefault((identity, folded_title), []).append(row)
+
+    def rank(row) -> tuple:
+        return (
+            bool(row["deleted_at"]) or row["status"] in closed,
+            -row["conversations"],
+            row["first_seen"] or "",
+            row["normalized_key"],
+        )
+
+    pairs: list[tuple[sqlite3.Row, sqlite3.Row]] = []
+    for rows in groups.values():
+        if len(rows) < 2:
+            continue
+        ordered = sorted(rows, key=rank)
+        pairs.extend((ordered[0], other) for other in ordered[1:])
+    pairs.sort(key=lambda pair: (pair[0]["company"].lower(), pair[0]["title"].lower()))
+    return pairs
 
 
 def purge_lead(conn: sqlite3.Connection, normalized_key: str) -> dict[str, int]:
@@ -2005,6 +2137,15 @@ def _ratio(a: str, b: str) -> float:
     return SequenceMatcher(None, a, b).ratio()
 
 
+def _company_ratio(a: str, b: str) -> float:
+    """`_ratio` for two company names; names that differ only by a corporate
+    suffix (`company_identity`, MAT-8) are the same company."""
+    identity = company_identity(a or "")
+    if identity and identity == company_identity(b or ""):
+        return 1.0
+    return _ratio(a, b)
+
+
 def find_similar_jobs(conn: sqlite3.Connection, company: str, title: str) -> list[JobMatch]:
     """Every existing job_leads row that's at least AMBIGUOUS_THRESHOLD
     similar on both company and title, sorted best match first. An exact
@@ -2016,7 +2157,7 @@ def find_similar_jobs(conn: sqlite3.Connection, company: str, title: str) -> lis
         if row["normalized_key"] == exact_key:
             matches.append(JobMatch(row["normalized_key"], row["company"], row["title"], 1.0, 1.0, 1.0))
             continue
-        company_ratio = _ratio(company, row["company"])
+        company_ratio = _company_ratio(company, row["company"])
         title_ratio = _ratio(title, row["title"])
         combined = min(company_ratio, title_ratio)
         if combined >= AMBIGUOUS_THRESHOLD:
@@ -2049,7 +2190,7 @@ def find_company_only_matches(conn: sqlite3.Connection, company: str) -> list[Jo
     the unmatched queue for a human to pick."""
     matches: list[JobMatch] = []
     for row in conn.execute("SELECT normalized_key, company, title FROM job_leads"):
-        company_ratio = _ratio(company, row["company"])
+        company_ratio = _company_ratio(company, row["company"])
         if company_ratio >= AUTO_MATCH_THRESHOLD:
             matches.append(JobMatch(row["normalized_key"], row["company"], row["title"], company_ratio, 0.0, company_ratio))
     matches.sort(key=lambda m: m.combined_score, reverse=True)
@@ -2927,7 +3068,7 @@ def find_recent_rejection(
             continue
         if row["normalized_key"] == exact_key:
             return row
-        combined = min(_ratio(company, row["company"]), _ratio(title, row["title"]))
+        combined = min(_company_ratio(company, row["company"]), _ratio(title, row["title"]))
         if combined >= AUTO_MATCH_THRESHOLD and (best is None or combined > best[0]):
             best = (combined, row)
     return best[1] if best else None

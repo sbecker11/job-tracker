@@ -842,6 +842,9 @@ def test_merge_leads_rekeys_all_crm_children_and_deletes_absorbed_row(tmp_path: 
         "meetings": 1,
         "offers": 1,
         "unmatched_messages": 1,
+        "skills": 0,
+        "duplicate_pointers": 0,
+        "processed_messages": 0,
         "absorbed_lead": 1,
     }
     assert list_job_contacts(conn, keep_key)[0]["job_key"] == keep_key

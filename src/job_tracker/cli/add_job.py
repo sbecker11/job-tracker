@@ -85,8 +85,9 @@ def main(argv: list[str] | None = None, *, input_func=input, print_func=print) -
             source_label="manual",
             apply_url=apply_url,
         )
-        key = lead.normalized_key
         is_new = upsert_lead(conn, lead)
+        # After the upsert: it may take the spelling of a lead already on file (MAT-8).
+        key = lead.normalized_key
         if status != "new":
             advance_status(conn, key, status)
 
