@@ -926,6 +926,7 @@ describe('ContactPriorityQueue Manage lead', () => {
     ['rejected', true],
     ['deleted', true],
     ['unavailable', true],
+    ['hired', true],
     ['applied', false],
     ['interviewing', false],
   ])('applies "%s" through the lead-status helper and reports whether the row should go (%s)', async (status, hide) => {

@@ -3,7 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { ChannelBadge } from './ChannelBadge'
 import { DuplicateBadge } from './DuplicateBadge'
 import type { DeclineReason } from '../types'
-import { LEAD_STATUS_OPTIONS, ManageLeadForm, stepBadge, type MessageTarget } from './ManageLeadStatus'
+import { CLOSED_STATUSES, LEAD_STATUS_OPTIONS, ManageLeadForm, stepBadge, type MessageTarget } from './ManageLeadStatus'
 import {
   EMPTY_REPLY_PLAN,
   formatDecidedAt,
@@ -232,7 +232,7 @@ interface Props {
 
 const NO_DECLINE_REASONS: DeclineReason[] = []
 /** Statuses that take a lead off the action list, so Apply hides its row at once. */
-const CLOSING_STATUSES = new Set(['skipped', 'rejected', 'deleted', 'unavailable'])
+const CLOSING_STATUSES = new Set(CLOSED_STATUSES)
 
 function reopenUrl(item: ContactPriorityItem): string | null {
   if (!item.normalizedKey) return null
