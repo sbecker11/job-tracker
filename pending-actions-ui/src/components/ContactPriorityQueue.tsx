@@ -278,9 +278,19 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
   // Clears a stale search term when a jump-to-lead arrives for a row the
   // current query would otherwise hide (2026-08-19, same pattern as
   // ArchivedLeadsPanel's highlight-vs-filter reset below).
+  // `items` is a dependency so a jump whose row only arrives with the next
+  // refresh still clears the search; `clearedForJump` makes that happen once
+  // per jump, so a refresh during the highlight does not wipe what was typed
+  // after it.
+  const clearedForJump = useRef<string | null>(null)
   useEffect(() => {
-    if (!highlightKey) return
+    if (!highlightKey) {
+      clearedForJump.current = null
+      return
+    }
+    if (clearedForJump.current === highlightKey) return
     if (!items.some((item) => item.normalizedKey === highlightKey)) return
+    clearedForJump.current = highlightKey
     setQuery('')
   }, [highlightKey, items])
 

@@ -729,6 +729,39 @@ describe('ContactPriorityQueue jump to a lead', () => {
     )
   })
 
+  it('keeps what is typed after the jump when the page data refreshes during the highlight', async () => {
+    const view = await show(three(), { highlightKey: GLOBEX_KEY })
+    await type(searchBox(view.host), 'acme')
+    expect(rows(view.host)).toHaveLength(1)
+
+    // A background refresh hands over a new list while the row is still highlighted.
+    await view.rerender(queue(three(), { highlightKey: GLOBEX_KEY }))
+    expect(searchBox(view.host).value).toBe('acme')
+    expect(rows(view.host)).toHaveLength(1)
+  })
+
+  it('still drops the search when the lead being jumped to arrives with a later refresh', async () => {
+    const view = await show(three().filter((i) => i.normalizedKey !== GLOBEX_KEY))
+    await type(searchBox(view.host), 'acme')
+
+    await view.rerender(
+      queue(
+        three().filter((i) => i.normalizedKey !== GLOBEX_KEY),
+        { highlightKey: GLOBEX_KEY },
+      ),
+    )
+    expect(searchBox(view.host).value).toBe('acme')
+    await view.rerender(queue(three(), { highlightKey: GLOBEX_KEY }))
+    expect(searchBox(view.host).value).toBe('')
+
+    // A second jump to the same lead, after the highlight ended, clears again.
+    await type(searchBox(view.host), 'acme')
+    await view.rerender(queue(three()))
+    expect(searchBox(view.host).value).toBe('acme')
+    await view.rerender(queue(three(), { highlightKey: GLOBEX_KEY }))
+    expect(searchBox(view.host).value).toBe('')
+  })
+
   it('keeps the search and starts at the top when the highlighted lead is not in this slice', async () => {
     const items = three()
     const view = await show(items)
