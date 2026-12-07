@@ -106,6 +106,19 @@ async function start(data: WorkflowPayload | { status: number } = standard()) {
   host = (await mount(<App />)).host
 }
 
+/** Change the address and wait for the hashchange event happy-dom sends a moment later,
+ * so it cannot arrive in the middle of whatever the test does next. */
+async function goTo(url: string) {
+  const changed = new Promise<void>((resolve) => {
+    window.addEventListener('hashchange', () => resolve(), { once: true })
+  })
+  setPageUrl(url)
+  await act(async () => {
+    await changed
+  })
+  await flush()
+}
+
 function rows(): HTMLElement[] {
   return [...host.querySelectorAll<HTMLElement>('li.priority-row-slot')]
 }
@@ -514,7 +527,7 @@ describe('App: duplicates', () => {
 
 describe('App: links to a lead', () => {
   it('opens on the lead named in the address when the page loads', async () => {
-    setPageUrl(`${OFFICE_URL}#${leadAnchorId('initech::platform engineer')}`)
+    await goTo(`${OFFICE_URL}#${leadAnchorId('initech::platform engineer')}`)
     await start()
     expect(scrollToLeadRow).toHaveBeenCalledWith('initech::platform engineer')
     expect(rowFor('Initech').querySelector('.priority-row')!.className).toContain('lead-highlight')
@@ -525,7 +538,7 @@ describe('App: links to a lead', () => {
   })
 
   it('opens on All work, with the address cleaned, when a reload names a closed lead', async () => {
-    setPageUrl(`${OFFICE_URL}?x=1#${leadAnchorId('umbrella::analyst')}`)
+    await goTo(`${OFFICE_URL}?x=1#${leadAnchorId('umbrella::analyst')}`)
     await start()
     expect(window.location.hash).toBe('')
     expect(window.location.search).toBe('?x=1')
@@ -534,7 +547,7 @@ describe('App: links to a lead', () => {
   })
 
   it('ignores an address that names no lead on the page', async () => {
-    setPageUrl(`${OFFICE_URL}#lead-nobody--nothing`)
+    await goTo(`${OFFICE_URL}#lead-nobody--nothing`)
     await start()
     expect(scrollToLeadRow).not.toHaveBeenCalled()
     expect(rows()).toHaveLength(4)
@@ -542,13 +555,7 @@ describe('App: links to a lead', () => {
 
   it('follows a lead link clicked later, into Closed when that is where the lead is', async () => {
     await start()
-    const go = async (hash: string) => {
-      setPageUrl(`${OFFICE_URL}${hash}`)
-      await act(async () => {
-        window.dispatchEvent(new Event('hashchange'))
-      })
-      await flush()
-    }
+    const go = (hash: string) => goTo(`${OFFICE_URL}${hash}`)
     await go('#somewhere-else')
     await go('#lead-nobody--nothing')
     expect(scrollToLeadRow).not.toHaveBeenCalled()
