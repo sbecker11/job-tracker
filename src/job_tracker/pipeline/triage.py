@@ -39,7 +39,12 @@ from job_tracker.pipeline.llm_extract import DEFAULT_MODEL as DEFAULT_LLM_EXTRAC
 from job_tracker.pipeline.llm_extract import extract_roles_llm, extract_roles_llm_cached
 from job_tracker.pipeline.models import JobLead
 from job_tracker.pipeline.run import choose_apply_url, resolve_jd_text
-from job_tracker.pipeline.store import DEFAULT_REJECTION_COOLDOWN_DAYS, find_recent_rejection, get_sibling_titles
+from job_tracker.pipeline.store import (
+    DEFAULT_REJECTION_COOLDOWN_DAYS,
+    find_recent_rejection,
+    get_sibling_titles,
+    same_posting_lead,
+)
 from job_tracker.scoring.scorer import ScoreResult
 
 # Renamed 2026-07-07 (were ACCEPT/DENY) to match the LLM Match Framework's
@@ -251,6 +256,15 @@ def triage_message(
             result.extraction_issue = "incomplete extraction (missing company or title)"
         result.reason = result.extraction_issue
         return result
+
+    if conn is not None:
+        # MAT-8: a posting already on file under another spelling of the
+        # company ("Acme" / "Acme Group") keeps that lead's names, before the
+        # JD is resolved and the package folder is chosen.
+        for role in complete_roles:
+            same = same_posting_lead(conn, role.company, role.title)
+            if same is not None:
+                role.company, role.title = same["company"], same["title"]
 
     role_outcomes: list[RoleOutcome] = []
     for role in complete_roles:

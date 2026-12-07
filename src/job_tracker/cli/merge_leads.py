@@ -31,7 +31,14 @@ Neither mode touches the filesystem — if a lead already has a documents
 folder generated under its old company name, move those files by hand
 afterward.
 
+`--same-postings` lists every posting stored as two leads because the
+company was spelled two ways ("Acme" / "Acme Group", REQUIREMENTS MAT-8),
+with the merge command for each. It changes nothing. New mail no longer
+creates such pairs (`store.same_posting_lead`); this is for the ones already
+stored.
+
 Usage:
+    merge-leads --same-postings
     merge-leads --keep <normalized_key> --absorb <normalized_key>
     merge-leads --keep <normalized_key> --absorb <normalized_key> --yes
     merge-leads --rename-from "Reddit, Inc." --rename-to "Reddit"
@@ -45,7 +52,13 @@ import sys
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from job_tracker.pipeline.store import DEFAULT_DB_PATH, connect, merge_leads, rename_company
+from job_tracker.pipeline.store import (
+    DEFAULT_DB_PATH,
+    connect,
+    find_same_posting_pairs,
+    merge_leads,
+    rename_company,
+)
 
 
 def jd_text_similarity(a: str, b: str) -> float:
@@ -115,6 +128,26 @@ def _run_merge(conn, args, *, input_func) -> int:
     return 0
 
 
+def _run_same_postings(conn) -> int:
+    """List every posting stored as two leads because the company was spelled
+    two ways (MAT-8). Read-only: prints the merge command for each pair."""
+    pairs = find_same_posting_pairs(conn)
+    if not pairs:
+        print("No posting is stored under two spellings of its company.")
+        return 0
+    print(f"{len(pairs)} posting(s) stored twice under two spellings of the company:\n")
+    for keep, absorb in pairs:
+        print(f"{keep['title']}")
+        for label, row in (("keep  ", keep), ("absorb", absorb)):
+            print(
+                f"  {label}: {row['company']!r:40s} status={row['status']:18s} "
+                f"conversations={row['conversations']}"
+            )
+        print(f"  merge-leads --keep {keep['normalized_key']!r} --absorb {absorb['normalized_key']!r}\n")
+    print("Nothing was changed. Run a line above to merge that pair; add --yes to skip the prompt.")
+    return 0
+
+
 def _run_rename(conn, args, *, input_func) -> int:
     rows = conn.execute(
         "SELECT normalized_key, title, status FROM job_leads WHERE company = ?", (args.rename_from,)
@@ -147,10 +180,28 @@ def main(argv: list[str] | None = None, *, input_func=input) -> int:
     ap.add_argument("--rename-from", metavar="COMPANY", help="RENAME mode: exact current company spelling")
     ap.add_argument("--rename-to", metavar="COMPANY", help="RENAME mode: company spelling to rename it to")
     ap.add_argument("--yes", action="store_true", help="Skip the confirmation prompt")
+    ap.add_argument(
+        "--same-postings",
+        action="store_true",
+        help="LIST mode: show postings stored twice under two spellings of the company (changes nothing)",
+    )
     args = ap.parse_args(argv)
 
     merge_args_given = bool(args.keep or args.absorb)
     rename_args_given = bool(args.rename_from or args.rename_to)
+
+    if args.same_postings:
+        if merge_args_given or rename_args_given:
+            print("--same-postings only lists; run it on its own.", file=sys.stderr)
+            return 1
+        if not Path(args.db).exists():
+            print(f"No leads DB found at {args.db}", file=sys.stderr)
+            return 1
+        conn = connect(args.db)
+        try:
+            return _run_same_postings(conn)
+        finally:
+            conn.close()
 
     if merge_args_given and rename_args_given:
         print("Use either --keep/--absorb (merge mode) or --rename-from/--rename-to (rename mode), not both.", file=sys.stderr)

@@ -33,7 +33,7 @@ appropriate instead.
 Approach ("discounting extra terms" — the open question from 2026-07-21):
   1. Strip a whitelist of common corporate suffix words (Inc, LLC, Corp,
      Corporation, Ltd, Co, Company, Group, Holdings, PLC, LP, LLP — see
-     _SUFFIXES) from the *end* of each company name, then lowercase and
+     `models.CORPORATE_SUFFIXES`) from the *end* of each company name, then lowercase and
      strip remaining punctuation. This handles "Scribd, Inc." -> "scribd"
      matching "Scribd" -> "scribd" exactly.
   2. For names that don't collapse to an identical suffix-stripped form,
@@ -53,7 +53,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import re
 import sys
 from collections import defaultdict
 from dataclasses import dataclass
@@ -65,43 +64,13 @@ _SRC = _REPO_ROOT / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+from job_tracker.pipeline.models import company_identity  # noqa: E402
 from job_tracker.pipeline.store import DEFAULT_DB_PATH, connect  # noqa: E402
 
-# Common corporate-suffix words, stripped only from the *end* of a company
-# name (word-by-word, so "Corp" doesn't wrongly strip out of "Corpstart").
-# Not exhaustive — just what's turned up in this corpus so far.
-_SUFFIXES = {
-    "inc",
-    "incorporated",
-    "llc",
-    "llp",
-    "lp",
-    "corp",
-    "corporation",
-    "co",
-    "company",
-    "ltd",
-    "limited",
-    "plc",
-    "group",
-    "holdings",
-    "gmbh",
-}
-
-_WORD_RE = re.compile(r"[a-z0-9]+")
-
-
 def normalize_company(company: str) -> str:
-    """Lowercase, strip punctuation to word boundaries, then strip any
-    trailing run of corporate-suffix words. Deliberately lossy — this
-    exists only to detect likely duplicates, never written back anywhere
-    (compare `store.fold_for_key`, which is punctuation-only and IS safe to
-    write back, because it never changes which real company a name maps
-    to)."""
-    words = _WORD_RE.findall((company or "").lower())
-    while words and words[-1] in _SUFFIXES:
-        words.pop()
-    return " ".join(words)
+    """The company name without case, punctuation or trailing corporate-suffix
+    words: `models.company_identity`, the one owner (MAT-8)."""
+    return company_identity(company)
 
 
 def company_similarity(a: str, b: str) -> float:

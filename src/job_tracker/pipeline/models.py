@@ -75,6 +75,46 @@ def normalize_key(company: str, title: str) -> str:
     return fold_for_key(company) + "::" + fold_for_key(title)
 
 
+# Words a company name may end with that do not change which company it is.
+# "Acme", "Acme Inc." and "Acme Group" are one employer written three ways.
+CORPORATE_SUFFIXES = frozenset(
+    {
+        "inc",
+        "incorporated",
+        "llc",
+        "llp",
+        "lp",
+        "corp",
+        "corporation",
+        "co",
+        "company",
+        "ltd",
+        "limited",
+        "plc",
+        "group",
+        "holdings",
+        "gmbh",
+    }
+)
+
+
+def company_identity(company: str) -> str:
+    """The company name with case, punctuation and trailing corporate-suffix
+    words removed: the one owner of "is this the same company written
+    differently" (REQUIREMENTS MAT-8). "Acme, Inc." and "ACME Group" both give
+    "acme". Suffix words are dropped from the end only, so "Group Health" stays
+    "group health", and a name made only of suffix words is kept whole.
+
+    Used to compare names, never to store one: a lead keeps the spelling it
+    was first seen with, and `normalize_key` is unchanged."""
+    # A comma separates words here ("Acme,Inc"); the fold alone would join them.
+    words = fold_for_key((company or "").replace(",", " ")).split()
+    end = len(words)
+    while end > 1 and words[end - 1] in CORPORATE_SUFFIXES:
+        end -= 1
+    return " ".join(words[:end])
+
+
 @dataclass
 class JobLead:
     company: str
