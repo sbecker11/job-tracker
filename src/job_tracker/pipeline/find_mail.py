@@ -639,7 +639,10 @@ def search_imap_folders(query: str, *, account: ImapAccount | None = None) -> li
                 continue
             if status != "OK":
                 continue
-            status, data = imap.search(None, criteria)
+            # UID SEARCH, to pair with fetch_message's UID FETCH: plain SEARCH
+            # answers with sequence numbers, which stop matching UIDs as soon
+            # as mail has been moved out of the folder.
+            status, data = imap.uid("SEARCH", None, criteria)
             if status != "OK" or not data or data[0] is None:
                 continue
             uids = [u.decode() for u in data[0].split() if u]

@@ -561,7 +561,12 @@ class _Mailbox:
         return "OK", [" ".join(str(n) for n in state).encode()]
 
     def search(self, _charset, criteria):
-        return self._ids(criteria)
+        # Plain SEARCH answers with sequence numbers (positions 1..n), which
+        # are not the UIDs that UID FETCH takes.
+        status, data = self._ids(criteria)
+        if status != "OK" or data[0] is None:
+            return status, data
+        return "OK", [" ".join(str(n) for n in range(1, len(data[0].split()) + 1)).encode()]
 
     def uid(self, command, *args):
         if command == "SEARCH":
@@ -652,6 +657,25 @@ def test_imap_search_walks_every_folder_readonly_and_reports_what_it_fetched(mai
     assert sorted(big) == sorted(f"Bulk {n}" for n in (3, 4, 5, 6, 8, 9, 10))
     assert {h["folder"] for h in hits} == {"INBOX", "INBOX.Big"}
     assert [h["date"] for h in hits] == sorted((h["date"] for h in hits), reverse=True)
+
+
+def test_imap_search_fetches_by_the_uids_the_search_returned(mailbox):
+    # After mail has been moved out of a folder its UIDs no longer equal its
+    # sequence numbers: two messages left, numbered 1 and 2, with UIDs 41 and 97.
+    box = _Mailbox(
+        {
+            "INBOX": {
+                41: _raw("pat@example.com", "First role", "2026-08-03 10:00"),
+                97: _raw("lee@example.org", "Second role", "2026-08-05 09:00"),
+            }
+        }
+    )
+    mailbox(box)
+
+    hits = search_imap_folders("role", account=ACCOUNT)
+
+    assert box.fetched == [("INBOX", "41"), ("INBOX", "97")]
+    assert [h["subject"] for h in hits] == ["Second role", "First role"]
 
 
 def test_imap_search_ignores_a_short_query_without_connecting(mailbox):
