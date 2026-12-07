@@ -6,12 +6,17 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json-summary', 'json'],
-      include: ['src/lib/printLeadCard.ts'],
+      // Every source file of the page. Left out: the tests themselves, type
+      // declarations, and main.tsx (it only mounts <App /> into #root).
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: ['src/**/*.test.{ts,tsx}', 'src/**/*.d.ts', 'src/main.tsx'],
+      // Where the suite stood when every file was first measured (2026-12-06).
+      // Raised as tests are added; the goal is 85% of lines per file.
       thresholds: {
-        lines: 80,
-        functions: 80,
-        branches: 80,
-        statements: 80,
+        lines: 29,
+        functions: 23,
+        branches: 21,
+        statements: 27,
       },
     },
   },
