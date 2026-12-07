@@ -523,7 +523,14 @@ export function ManageLeadForm({
                     Call {target.sender.name?.split(/\s+/)[0] || phone}
                   </a>
                 )}
-                <SenderSearch sender={target.sender} normalizedKey={normalizedKey} onSaved={onApplied} />
+                {/* Keyed by contact: the fields are filled once from the sender, so a
+                    newly picked contact must start them again, not keep the last one's. */}
+                <SenderSearch
+                  key={senderId ?? ''}
+                  sender={target.sender}
+                  normalizedKey={normalizedKey}
+                  onSaved={onApplied}
+                />
               </div>
             </details>
             {!inThread && (
