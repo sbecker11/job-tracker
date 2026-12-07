@@ -31,6 +31,19 @@ def _pinned_llm_provider(monkeypatch):
     monkeypatch.delenv("RECRUITING_LLM_DAILY_CALL_CAP", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_gmail_credentials(tmp_path, monkeypatch):
+    """No test finds the developer's Gmail credential or token files.
+
+    Without this, code that looks for them (reply_continuity's live search,
+    for one) built a real Gmail client during the suite on a machine that has
+    them, and ran different lines there than in CI. A test that needs a
+    credential path sets its own.
+    """
+    for name in ("JOB_TRACKER_GMAIL_CREDENTIALS", "JOB_TRACKER_GMAIL_TOKEN", "JOB_TRACKER_GMAIL_TOKEN_MODIFY"):
+        monkeypatch.setenv(name, str(tmp_path / "no-gmail" / f"{name.lower()}.json"))
+
+
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0", ""}
 
 
