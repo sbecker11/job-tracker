@@ -109,6 +109,8 @@ def _paste_lead(conn) -> str:
 )
 def test_names_compatible(a: str, b: str, same: bool):
     assert names_compatible(a, b) is same
+    # Which copy of the pitch arrived first must not change the answer.
+    assert names_compatible(b, a) is same
 
 
 def test_thread_link_is_added_once_to_the_pasted_conversation(conn):
