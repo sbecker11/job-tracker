@@ -1,0 +1,590 @@
+"""Tests for pipeline/experience_matrix.py (REQUIREMENTS EVAL-16).
+
+Everything here is made up: the catalog, the skills, the lead. The model call
+is always a fake, and the mapping cache is always a file under `tmp_path`.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import zipfile
+from xml.etree import ElementTree
+
+import pytest
+
+from job_tracker.pipeline import experience_matrix as em
+from job_tracker.pipeline import store
+
+CATALOG = {
+    "years_rounding": "ceil",
+    "engagements": [
+        {
+            "id": "eng-acme",
+            "name": "Acme (consulting)",
+            "first": "06/2017",
+            "last": "11/2019",
+            "credited_months": 36,
+            "evidence": "Wrote Python batch jobs on a widget cluster and loaded the results into PostgreSQL.",
+        },
+        {
+            "id": "eng-globex",
+            "name": "Globex",
+            "first": "03/2025",
+            "last": "07/2025",
+            "evidence": "Python admin tools with REST endpoints.",
+        },
+        {
+            "id": "eng-initech",
+            "name": "Initech",
+            "first": "10/2019",
+            "last": "01/2020",
+            "credited_months": None,
+            "evidence": "Kafka event streams feeding a reporting store.",
+        },
+    ],
+    "projects": [
+        {
+            "id": "proj-widget",
+            "name": "widget-engine",
+            "months_with_commits": ["2025-07", "2025-08", "2026-03", "2025-08"],
+            "evidence": "Java service with a PostgreSQL store.",
+        }
+    ],
+}
+NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+
+
+def _catalog(**changes) -> em.Catalog:
+    return em.parse_catalog({**copy.deepcopy(CATALOG), **changes})
+
+
+def _rows(catalog: em.Catalog, *ids: str) -> list[em.EvidenceRow]:
+    return [catalog.by_id()[i] for i in ids]
+
+
+class FakeLLM:
+    """Stands in for the model: records each call and answers from a dict."""
+
+    def __init__(self, reply, cost=0.02):
+        self.reply = reply
+        self.cost = cost
+        self.calls: list[tuple[str, dict]] = []
+
+    def __call__(self, system: str, user: str):
+        self.calls.append((system, json.loads(user)))
+        return self.reply, self.cost
+
+
+# --- month arithmetic --------------------------------------------------------
+
+
+def test_span_is_inclusive_of_both_ends():
+    assert em.span_months("03/2025", "07/2025") == ["2025-03", "2025-04", "2025-05", "2025-06", "2025-07"]
+    assert em.span_months("12/2019", "1/2020") == ["2019-12", "2020-01"]
+    assert em.span_months("05/2021", "05/2021") == ["2021-05"]
+
+
+def test_engagement_and_project_months():
+    catalog = _catalog()
+    rows = catalog.by_id()
+    assert len(rows["eng-acme"].months) == 30 and rows["eng-acme"].extra_months == 6
+    assert len(rows["eng-globex"].months) == 5 and rows["eng-globex"].extra_months == 0
+    assert rows["eng-initech"].extra_months == 0  # credited_months: null
+    # A project covers exactly its listed months; a month listed twice is one month.
+    assert rows["proj-widget"].months == {"2025-07", "2025-08", "2026-03"}
+    assert rows["proj-widget"].dates == "3 months with commits, 2025-07 to 2026-03"
+    assert rows["eng-acme"].dates == "06/2017 to 11/2019"
+
+
+def test_overlapping_months_count_once():
+    catalog = _catalog()
+    # Globex 03-07/2025 (5) and the project (3) share 2025-07.
+    assert em.months_of_experience(_rows(catalog, "eng-globex", "proj-widget")) == 7
+    # Acme (30) and Initech (4) share 10/2019 and 11/2019; Acme's 6 credited extra months are added.
+    assert em.months_of_experience(_rows(catalog, "eng-acme", "eng-initech")) == 38
+
+
+def test_credited_months_add_only_the_part_beyond_the_span():
+    catalog = _catalog()
+    assert em.months_of_experience(_rows(catalog, "eng-acme")) == 36
+    # The same row passed twice still counts once.
+    assert em.months_of_experience(_rows(catalog, "eng-acme", "eng-acme")) == 36
+    smaller = copy.deepcopy(CATALOG)
+    smaller["engagements"][0]["credited_months"] = 12  # less than the 30-month span: nothing added, nothing removed
+    assert em.months_of_experience([em.parse_catalog(smaller).by_id()["eng-acme"]]) == 30
+    assert em.months_of_experience([]) == 0
+
+
+@pytest.mark.parametrize(
+    ("months", "ceil", "half_up"),
+    [(0, 0, 0), (1, 1, 0), (5, 1, 0), (6, 1, 1), (12, 1, 1), (13, 2, 1), (17, 2, 1), (18, 2, 2), (38, 4, 3)],
+)
+def test_years_rounding(months, ceil, half_up):
+    assert em.years_of_experience(months) == ceil
+    assert em.years_of_experience(months, "ceil") == ceil
+    assert em.years_of_experience(months, "round") == half_up
+
+
+# --- catalog loading and validation ------------------------------------------
+
+
+def test_catalog_path_default_and_override(monkeypatch, tmp_path):
+    monkeypatch.delenv(em.CATALOG_ENV, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert em.catalog_path() == tmp_path / "workspace-spexture/skills-experience-matrix/data/evidence_catalog.json"
+    monkeypatch.setenv(em.CATALOG_ENV, str(tmp_path / "elsewhere.json"))
+    assert em.catalog_path() == tmp_path / "elsewhere.json"
+
+
+def test_load_catalog_from_file_and_env(monkeypatch, tmp_path):
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps(CATALOG), encoding="utf-8")
+    assert [r.id for r in em.load_catalog(path).rows] == ["eng-acme", "eng-globex", "eng-initech", "proj-widget"]
+    monkeypatch.setenv(em.CATALOG_ENV, str(path))
+    assert em.load_catalog().years_rounding == "ceil"
+
+
+def test_missing_catalog_says_where_it_looked(tmp_path):
+    with pytest.raises(em.CatalogError) as err:
+        em.load_catalog(tmp_path / "nope.json")
+    assert "not found" in str(err.value) and "nope.json" in str(err.value) and em.CATALOG_ENV in str(err.value)
+
+
+def test_catalog_that_is_not_json(tmp_path):
+    path = tmp_path / "catalog.json"
+    path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(em.CatalogError, match="not valid JSON"):
+        em.load_catalog(path)
+
+
+def test_malformed_catalog_error_names_the_file_and_the_row(tmp_path):
+    bad = copy.deepcopy(CATALOG)
+    bad["engagements"][1]["last"] = "2025-07"
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps(bad), encoding="utf-8")
+    with pytest.raises(em.CatalogError) as err:
+        em.load_catalog(path)
+    assert "catalog.json" in str(err.value) and "engagements[1].last" in str(err.value)
+
+
+def _with(section: str, **fields) -> dict:
+    data = copy.deepcopy(CATALOG)
+    for key, value in fields.items():
+        if value is ...:
+            data[section][0].pop(key)
+        else:
+            data[section][0][key] = value
+    return data
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        (["not", "an", "object"], "must be a JSON object"),
+        ({**CATALOG, "years_rounding": "floor"}, "years_rounding"),
+        ({**CATALOG, "engagements": {"id": "x"}}, '"engagements" must be a list'),
+        ({**CATALOG, "projects": ["proj-widget"]}, "projects[0] must be an object"),
+        ({"engagements": [], "projects": []}, "no engagements and no projects"),
+        (_with("engagements", first="June 2017"), "engagements[0].first"),
+        (_with("engagements", first="13/2017"), "not a month written MM/YYYY"),
+        (_with("engagements", last=...), "engagements[0].last"),
+        (_with("engagements", last="05/2017"), "before first month"),
+        (_with("engagements", credited_months=-1), "credited_months"),
+        (_with("engagements", credited_months=True), "credited_months"),
+        (_with("engagements", credited_months=36.5), "credited_months"),
+        (_with("engagements", id=""), '"id" must be non-empty text'),
+        (_with("engagements", name=...), '"name" must be non-empty text'),
+        (_with("engagements", evidence=...), '"evidence" must be text'),
+        (_with("projects", months_with_commits="2026-03"), "months_with_commits"),
+        (_with("projects", months_with_commits=["03/2026"]), "not a month written YYYY-MM"),
+        (_with("projects", months_with_commits=["2026-13"]), "not a month written YYYY-MM"),
+        (_with("projects", id="eng-acme"), "used by more than one row"),
+    ],
+)
+def test_catalog_validation_errors(data, message):
+    with pytest.raises(em.CatalogError) as err:
+        em.parse_catalog(data)
+    assert message in str(err.value)
+
+
+def test_catalog_defaults():
+    catalog = em.parse_catalog({"projects": [{"id": "p", "name": "P", "months_with_commits": [], "evidence": ""}]})
+    assert catalog.years_rounding == "ceil"
+    assert catalog.rows[0].months == frozenset() and catalog.rows[0].dates == "no months with commits"
+
+
+# --- mapping: prompt, validation, cache --------------------------------------
+
+
+def test_prompt_states_the_rules_and_carries_the_catalog():
+    catalog = _catalog()
+    system = em.SYSTEM_PROMPT
+    assert "Cite only ids that appear in the catalog" in system
+    assert "only when its evidence text shows that skill was actually used" in system
+    assert "Be conservative" in system
+    assert '"no_evidence"' in system and "empty string when the catalog supports the skill fully" in system
+    sent = json.loads(em.user_prompt(["Python", "Kafka"], catalog))
+    assert sent["skills"] == ["Python", "Kafka"]
+    assert sent["catalog"][0] == {
+        "id": "eng-acme",
+        "name": "Acme (consulting)",
+        "kind": "engagement",
+        "dates": "06/2017 to 11/2019",
+        "evidence": CATALOG["engagements"][0]["evidence"],
+    }
+    assert [r["id"] for r in sent["catalog"]] == ["eng-acme", "eng-globex", "eng-initech", "proj-widget"]
+
+
+def test_validate_mapping_drops_unknown_ids_and_keeps_the_callers_order():
+    catalog = _catalog()
+    reply = {
+        "Kafka": {"rows": ["eng-initech", "eng-made-up", 7], "no_evidence": ""},
+        "python": {"rows": ["eng-globex", "eng-acme", "eng-acme"], "no_evidence": "  No  production\nweb use. "},
+        "Rust": {"rows": [], "no_evidence": ""},
+        "Go": {"rows": "eng-acme"},
+        "Scala": "eng-acme",
+        "Never asked for": {"rows": ["eng-acme"]},
+    }
+    got = em.validate_mapping(reply, ["Python", "Kafka", "Rust", "Go", "Scala", "Haskell"], catalog)
+    assert [m.skill for m in got] == ["Python", "Kafka", "Rust", "Go", "Scala", "Haskell"]
+    by = {m.skill: m for m in got}
+    # Reply key in another case still matches; ids come back once each, in catalog order.
+    assert by["Python"].row_ids == ["eng-acme", "eng-globex"]
+    assert by["Python"].no_evidence == "No production web use."
+    assert by["Kafka"].row_ids == ["eng-initech"] and by["Kafka"].no_evidence == ""
+    assert by["Rust"].row_ids == [] and by["Rust"].no_evidence == em.NO_ROWS_NOTE and by["Rust"].mapped
+    assert by["Go"].row_ids == [] and by["Go"].mapped
+    for missing in ("Scala", "Haskell"):
+        assert by[missing].row_ids == [] and by[missing].no_evidence == "No mapping returned."
+        assert not by[missing].mapped
+
+
+def test_validate_mapping_with_a_reply_that_is_not_an_object():
+    got = em.validate_mapping(["Python"], ["Python"], _catalog())
+    assert got == [em.SkillMapping("Python", [], "No mapping returned.", mapped=False)]
+
+
+def test_unique_skills_and_normalizing():
+    assert em.unique_skills([" Python ", "python", "", None, "Postgres", "PostgreSQL", "REST  APIs"]) == [
+        "Python",
+        "Postgres",
+        "REST APIs",
+    ]
+    assert em.normalize_skill("Postgres") == em.normalize_skill("postgresql") == "postgresql"
+
+
+def test_second_run_makes_no_llm_call(tmp_path):
+    catalog = _catalog()
+    cache = tmp_path / "skills" / "experience_matrix_map.json"
+    llm = FakeLLM(
+        {
+            "Python": {"rows": ["eng-acme", "eng-globex"], "no_evidence": ""},
+            "Kafka": {"rows": ["eng-initech"], "no_evidence": "Only four months."},
+        }
+    )
+    first = em.map_skills(["Python", "Kafka"], catalog, call_llm=llm, cache_path=cache)
+    assert first.llm_calls == 1 and first.cost_usd == 0.02
+    assert len(llm.calls) == 1 and llm.calls[0][0] == em.SYSTEM_PROMPT
+    assert llm.calls[0][1]["skills"] == ["Python", "Kafka"]
+
+    second = em.map_skills(["Kafka", "Python"], catalog, call_llm=llm, cache_path=cache)
+    assert len(llm.calls) == 1, "every skill was cached: no call"
+    assert second.llm_calls == 0 and second.cost_usd == 0.0
+    assert [(m.skill, m.row_ids, m.no_evidence) for m in second.mappings] == [
+        ("Kafka", ["eng-initech"], "Only four months."),
+        ("Python", ["eng-acme", "eng-globex"], ""),
+    ]
+    assert em.pending_skills(["Python", "Kafka", "Rust"], catalog, cache_path=cache) == ["Rust"]
+
+
+def test_only_new_skills_are_sent_and_all_in_one_call(tmp_path):
+    catalog = _catalog()
+    cache = tmp_path / "map.json"
+    llm = FakeLLM({"Python": {"rows": ["eng-acme"]}})
+    em.map_skills(["Python"], catalog, call_llm=llm, cache_path=cache)
+    llm.reply = {"Java": {"rows": ["proj-widget"]}, "Kafka": {"rows": ["eng-initech"]}}
+    # "python" is the cached skill in another case; "JAVA" repeats "Java".
+    result = em.map_skills(["Java", "python", "Kafka", "JAVA"], catalog, call_llm=llm, cache_path=cache)
+    assert len(llm.calls) == 2
+    assert llm.calls[1][1]["skills"] == ["Java", "Kafka"]
+    assert [(m.skill, m.row_ids) for m in result.mappings] == [
+        ("Java", ["proj-widget"]),
+        ("python", ["eng-acme"]),
+        ("Kafka", ["eng-initech"]),
+    ]
+
+
+def test_same_skill_under_another_spelling_shares_the_cache(tmp_path):
+    catalog = _catalog()
+    cache = tmp_path / "map.json"
+    llm = FakeLLM({"PostgreSQL": {"rows": ["eng-acme", "proj-widget"]}})
+    em.map_skills(["PostgreSQL"], catalog, call_llm=llm, cache_path=cache)
+    again = em.map_skills(["postgres"], catalog, call_llm=llm, cache_path=cache)
+    assert len(llm.calls) == 1
+    assert again.mappings[0].skill == "postgres" and again.mappings[0].row_ids == ["eng-acme", "proj-widget"]
+
+
+def test_changing_evidence_text_invalidates_the_cache(tmp_path):
+    cache = tmp_path / "map.json"
+    llm = FakeLLM({"Python": {"rows": ["eng-acme"]}})
+    before = _catalog()
+    em.map_skills(["Python"], before, call_llm=llm, cache_path=cache)
+
+    changed = copy.deepcopy(CATALOG)
+    changed["engagements"][1]["evidence"] = "Ruby admin tools."
+    after = em.parse_catalog(changed)
+    assert em.catalog_fingerprint(after) != em.catalog_fingerprint(before)
+    assert em.pending_skills(["Python"], after, cache_path=cache) == ["Python"]
+    em.map_skills(["Python"], after, call_llm=llm, cache_path=cache)
+    assert len(llm.calls) == 2
+
+    # Dates and names are not evidence: changing them keeps the mapping (the count is redone anyway).
+    redated = copy.deepcopy(CATALOG)
+    redated["engagements"][0]["last"] = "12/2019"
+    redated["engagements"][0]["name"] = "Acme Ltd"
+    assert em.catalog_fingerprint(em.parse_catalog(redated)) == em.catalog_fingerprint(before)
+    # A new row id changes it.
+    renamed = copy.deepcopy(CATALOG)
+    renamed["projects"][0]["id"] = "proj-other"
+    assert em.catalog_fingerprint(em.parse_catalog(renamed)) != em.catalog_fingerprint(before)
+
+
+def test_skill_missing_from_the_reply_is_reported_and_asked_again(tmp_path):
+    catalog = _catalog()
+    cache = tmp_path / "map.json"
+    llm = FakeLLM({"Python": {"rows": ["eng-acme"]}})
+    result = em.map_skills(["Python", "Kafka"], catalog, call_llm=llm, cache_path=cache)
+    assert [(m.skill, m.row_ids, m.no_evidence) for m in result.mappings] == [
+        ("Python", ["eng-acme"], ""),
+        ("Kafka", [], "No mapping returned."),
+    ]
+    assert em.pending_skills(["Python", "Kafka"], catalog, cache_path=cache) == ["Kafka"]
+
+
+def test_cache_file_holds_ids_only_and_bad_entries_are_ignored(tmp_path):
+    catalog = _catalog()
+    cache = tmp_path / "map.json"
+    em.map_skills(["Python"], catalog, call_llm=FakeLLM({"Python": {"rows": ["eng-acme"]}}), cache_path=cache)
+    stored = json.loads(cache.read_text(encoding="utf-8"))
+    key = em.mapping_key("Python", em.catalog_fingerprint(catalog))
+    assert stored == {key: {"skill": "python", "rows": ["eng-acme"], "no_evidence": ""}}
+    assert CATALOG["engagements"][0]["evidence"] not in cache.read_text(encoding="utf-8")
+
+    stored[key] = {"rows": "eng-acme"}  # damaged by hand
+    cache.write_text(json.dumps(stored), encoding="utf-8")
+    assert em.pending_skills(["Python"], catalog, cache_path=cache) == ["Python"]
+
+
+def test_default_cache_path_is_under_var_skills(tmp_path, monkeypatch):
+    assert em.MAP_CACHE.parts[-3:] == ("var", "skills", "experience_matrix_map.json")
+    monkeypatch.setattr(em, "MAP_CACHE", tmp_path / "default.json")
+    em.map_skills(["Python"], _catalog(), call_llm=FakeLLM({"Python": {"rows": []}}))
+    assert (tmp_path / "default.json").exists()
+    assert em.pending_skills(["Python"], _catalog()) == []
+
+
+class _Block:
+    type = "text"
+
+    def __init__(self, text):
+        self.text = text
+
+
+class _Client:
+    """A fake LLM client in the shape `_call_and_parse_json` expects."""
+
+    def __init__(self, payload):
+        self.payload = payload
+        self.messages = self
+        self.requests: list[dict] = []
+
+    def create(self, **kwargs):
+        self.requests.append(kwargs)
+        usage = type("Usage", (), {"input_tokens": 1000, "output_tokens": 200})()
+        return type("Response", (), {"content": [_Block(json.dumps(self.payload))], "usage": usage})()
+
+
+def test_default_llm_call_goes_through_the_shared_json_helper(tmp_path, capsys):
+    catalog = _catalog()
+    client = _Client({"Python": {"rows": ["eng-globex"], "no_evidence": ""}})
+    result = em.map_skills(["Python"], catalog, model="grok-4.7", client=client, cache_path=tmp_path / "map.json")
+    assert len(client.requests) == 1
+    request = client.requests[0]
+    assert request["system"] == em.SYSTEM_PROMPT and request["model"] == "grok-4.7"
+    assert json.loads(request["messages"][0]["content"])["skills"] == ["Python"]
+    assert result.llm_calls == 1 and result.cost_usd > 0
+    assert result.mappings[0].row_ids == ["eng-globex"]
+    assert f"[llm {em.STEP}]" in capsys.readouterr().out
+
+
+def test_predicted_cost():
+    catalog = _catalog()
+    assert em.predicted_cost([], catalog, model="grok-4.7") == 0.0
+    one = em.predicted_cost(["Python"], catalog, model="grok-4.7")
+    assert one is not None and one > 0
+    assert em.predicted_cost(["Python"], catalog) is None or em.predicted_cost(["Python"], catalog) > 0
+
+
+# --- a lead's skills ---------------------------------------------------------
+
+
+def _add_skill(conn, key: str, canonical: str, category: str, importance: str | None) -> None:
+    conn.execute(
+        "INSERT INTO lead_skills (job_key, skill, canonical, category, importance) VALUES (?, ?, ?, ?, ?)",
+        (key, canonical, canonical, category, importance),
+    )
+
+
+def test_lead_skill_names_required_first_then_preferred(tmp_path):
+    conn = store.connect(tmp_path / "leads.db")
+    key = "acme::senior widget engineer"
+    for canonical, category, importance in [
+        ("dbt", "data", "preferred"),
+        ("Python", "language", "required"),
+        ("Kafka", "data", "required"),
+        ("airflow", "data", "required"),
+        ("Rust", "language", "preferred"),
+        ("python", "language", "preferred"),  # already required: listed once
+        ("Kafka", "data", "required"),  # a repeat
+        ("Teamwork", "soft", None),  # no importance stored: treated as required
+    ]:
+        _add_skill(conn, key, canonical, category, importance)
+    _add_skill(conn, "globex::data engineer", "Scala", "language", "required")
+    conn.commit()
+
+    assert em.lead_skill_names(conn, key) == ["airflow", "Kafka", "Python", "Teamwork", "dbt", "Rust"]
+    assert em.lead_skill_names(conn, key) == em.lead_skill_names(conn, key)
+    assert em.lead_skill_names(conn, key, required_only=True) == ["airflow", "Kafka", "Python", "Teamwork"]
+    assert em.lead_skill_names(conn, "nobody::nothing") == []
+
+
+# --- the matrix and the workbook ---------------------------------------------
+
+
+def _matrix() -> list[em.MatrixRow]:
+    catalog = _catalog()
+    mappings = [
+        em.SkillMapping("Python", ["eng-acme", "eng-initech"], ""),
+        em.SkillMapping("R&D <platforms> \"quoted\"", ["eng-globex", "proj-widget", "eng-gone"], "No R&D of <new> kinds.\x07"),
+        em.SkillMapping("Rust", [], em.NO_ROWS_NOTE),
+    ]
+    return em.build_matrix(mappings, catalog)
+
+
+def test_build_matrix_counts_whole_rows():
+    rows = _matrix()
+    assert [(r.number, r.skill, r.months, r.years) for r in rows] == [
+        (1, "Python", 38, 4),
+        (2, 'R&D <platforms> "quoted"', 7, 1),
+        (3, "Rust", 0, 0),
+    ]
+    assert rows[0].rows_counted == "Acme (consulting); Initech"
+    assert rows[1].rows_counted == "Globex; widget-engine"  # an id not in the catalog is not counted
+    assert rows[2].rows_counted == "" and rows[2].no_evidence == em.NO_ROWS_NOTE
+
+
+def test_build_matrix_uses_the_catalogs_rounding():
+    half_up = em.build_matrix([em.SkillMapping("Python", ["eng-acme", "eng-initech"], "")], _catalog(years_rounding="round"))
+    assert (half_up[0].months, half_up[0].years) == (38, 3)
+
+
+def test_format_table():
+    text = em.format_table(_matrix())
+    lines = text.splitlines()
+    assert lines[0].split()[:4] == ["#", "Skills", "Months", "Years"]
+    assert lines[1].split()[:4] == ["1", "Python", "38", "4"]
+    assert lines[1].endswith("- | Acme (consulting); Initech")
+    assert lines[3].endswith(f"{em.NO_ROWS_NOTE} | -")
+    assert em.format_table([]).count("\n") == 0
+
+
+def _sheet(path):
+    """The sheet as rows of (value, is_number), read back from the zip."""
+    with zipfile.ZipFile(path) as archive:
+        strings = [
+            "".join(t.text or "" for t in si.iter(f"{{{NS['m']}}}t"))
+            for si in ElementTree.fromstring(archive.read("xl/sharedStrings.xml")).findall("m:si", NS)
+        ]
+        sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    table = []
+    for row in sheet.find("m:sheetData", NS).findall("m:row", NS):
+        cells = []
+        for cell in row.findall("m:c", NS):
+            value = cell.find("m:v", NS).text
+            if cell.get("t") == "s":
+                cells.append((strings[int(value)], False))
+            else:
+                assert cell.get("t") is None
+                cells.append((int(value), True))
+        table.append(cells)
+    return table, sheet
+
+
+def test_xlsx_round_trip(tmp_path):
+    out = em.write_xlsx(_matrix(), tmp_path / "new folder" / "SkillsExperienceMatrix.xlsx")
+    assert out.exists() and zipfile.is_zipfile(out)
+    with zipfile.ZipFile(out) as archive:
+        assert archive.testzip() is None
+        names = set(archive.namelist())
+        assert {
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "xl/workbook.xml",
+            "xl/_rels/workbook.xml.rels",
+            "xl/styles.xml",
+            "xl/sharedStrings.xml",
+            "xl/worksheets/sheet1.xml",
+        } == names
+        for name in names:  # every part is well-formed XML
+            ElementTree.fromstring(archive.read(name))
+        workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+        sheets = workbook.find("m:sheets", NS).findall("m:sheet", NS)
+        assert [s.get("name") for s in sheets] == ["Skills Matrix"]
+        raw_strings = archive.read("xl/sharedStrings.xml").decode("utf-8")
+        types = archive.read("[Content_Types].xml").decode("utf-8")
+    assert "R&amp;D &lt;platforms&gt;" in raw_strings and "<platforms>" not in raw_strings
+    assert "\x07" not in raw_strings
+    for part in ("/xl/workbook.xml", "/xl/worksheets/sheet1.xml", "/xl/styles.xml", "/xl/sharedStrings.xml"):
+        assert f'PartName="{part}"' in types
+
+    table, sheet = _sheet(out)
+    assert [value for value, _ in table[0]] == [
+        "#",
+        "Skills",
+        "Candidate months experience",
+        "Candidate years of experience",
+        "Part with no evidence",
+        "Rows counted",
+    ]
+    assert not any(is_number for _, is_number in table[0])
+    assert table[1] == [
+        (1, True),
+        ("Python", False),
+        (38, True),
+        (4, True),
+        ("", False),
+        ("Acme (consulting); Initech", False),
+    ]
+    assert table[2][1] == ('R&D <platforms> "quoted"', False)
+    assert table[2][4] == ("No R&D of <new> kinds.", False)  # the control character is gone
+    assert table[3][2:4] == [(0, True), (0, True)]
+    assert len(table) == 4
+
+    assert sheet.find("m:dimension", NS).get("ref") == "A1:F4"
+    widths = [float(c.get("width")) for c in sheet.find("m:cols", NS).findall("m:col", NS)]
+    assert len(widths) == 6 and widths[1] > widths[0] and widths[4] >= 40
+    refs = [c.get("r") for c in sheet.find("m:sheetData", NS).findall("m:row", NS)[1].findall("m:c", NS)]
+    assert refs == ["A2", "B2", "C2", "D2", "E2", "F2"]
+
+
+def test_xlsx_is_the_same_file_for_the_same_matrix(tmp_path):
+    first = em.write_xlsx(_matrix(), tmp_path / "a.xlsx").read_bytes()
+    second = em.write_xlsx(_matrix(), tmp_path / "b.xlsx").read_bytes()
+    assert first == second
+
+
+def test_xlsx_with_no_rows_still_has_the_header(tmp_path):
+    table, sheet = _sheet(em.write_xlsx([], tmp_path / "empty.xlsx"))
+    assert len(table) == 1 and table[0][1] == ("Skills", False)
+    assert sheet.find("m:dimension", NS).get("ref") == "A1:F1"
