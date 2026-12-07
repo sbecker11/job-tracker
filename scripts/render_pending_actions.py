@@ -653,6 +653,7 @@ def render(conn, *, output_root: Path, now: datetime, automation_state_dir: Path
             received_at=r["detected_at"] or "",
             known_recruiter_name=sender_name(r["from_address"] or "", body) if r["direction"] == "inbound" else "",
         )
+        shown = clean_message_body_for_display(body)
         unmatched_communications.append(
             {
                 "messageId": r["message_id"],
@@ -660,13 +661,14 @@ def render(conn, *, output_root: Path, now: datetime, automation_state_dir: Path
                 "fromAddress": r["from_address"] or "",
                 "toAddress": r["to_address"] or "",
                 "subject": r["subject"] or "(no subject)",
-                "preview": body.strip().replace("\n", " ")[:180],
+                "preview": shown.strip().replace("\n", " ")[:180],
                 # Full text too (not just the 180-char preview) — this page is a
                 # static file with no live DB access, so the only way to read a
                 # message in full from the dashboard itself is to have it already
                 # embedded; the table row's "Preview" cell expands to show it
                 # (see renderUnmatchedCommunications()/`.preview-cell` below).
-                "body": body,
+                # Shown text: LinkedIn's footer and padding removed (CARD-20).
+                "body": shown,
                 "ageDays": _age_days(r["detected_at"], now),
                 "recruiterName": draft.recruiter_name,
                 "threadUrl": draft.thread_url,
