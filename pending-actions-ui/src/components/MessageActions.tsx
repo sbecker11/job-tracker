@@ -148,7 +148,7 @@ export function MessageActions({
     onMessageSent?.()
   }
   const onMessageSentClick = (event: { preventDefault: () => void }) => {
-    if (loggingRef.current || messageSent) return
+    if (loggingRef.current || messageSent || messageSentBusy) return
     if (!messageSentHref || !isLoggedSendHref(messageSentHref)) {
       logMessage()
       return
@@ -213,7 +213,7 @@ export function MessageActions({
           <button
             type="button"
             className={messageSent ? 'btn muted' : 'btn'}
-            disabled={logging || messageSent}
+            disabled={logging || messageSent || messageSentBusy}
             onClick={onMessageSentClick}
             title="After you send it: log the message and start the wait clock"
           >

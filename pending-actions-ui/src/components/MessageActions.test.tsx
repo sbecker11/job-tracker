@@ -442,6 +442,21 @@ describe('MessageActions: Message sent?', () => {
     expect((button(doneWithLink, 'Message sent ✓') as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('cannot be clicked again while the caller is still logging a message that has a log link', async () => {
+    // The row was scrolled away and back while its reply is being recorded:
+    // the button reads "Logging…" from the caller's flag alone.
+    const request = vi.fn(async () => jsonResponse({ ok: true }))
+    vi.stubGlobal('fetch', request)
+    const onMessageSent = vi.fn()
+    const host = await compose({ messageSentHref: LOG_HREF, onMessageSent, messageSentBusy: true })
+    const waiting = button(host, 'Logging…') as HTMLButtonElement
+    expect(waiting.disabled).toBe(true)
+    await click(waiting)
+    await flush()
+    expect(request).not.toHaveBeenCalled()
+    expect(onMessageSent).not.toHaveBeenCalled()
+  })
+
   it('posts a log link to the page server, waits, then marks the message sent', async () => {
     let answer: (res: Response) => void = () => {}
     const request = vi.fn(
