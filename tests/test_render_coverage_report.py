@@ -157,6 +157,10 @@ def test_ui_files_lists_each_file_with_its_uncovered_lines(ui_coverage):
     assert suite["name"] == "Pending Actions UI"
     assert (suite["linesCovered"], suite["linesTotal"]) == (8, 10)
     assert suite["score"] is None
+    # printLeadCard.ts is at 80%, under the floor; a file with no lines counts as covered.
+    assert suite["belowFloor"] == 1
+    assert f"must reach {report.PER_FILE_FLOOR}% line coverage" in suite["note"]
+    assert "1 is below it" in suite["note"]
     by_file = {row["file"]: row for row in files}
     assert set(by_file) == {"pending-actions-ui/src/lib/printLeadCard.ts", "elsewhere/plain.ts"}
     lead_card = by_file["pending-actions-ui/src/lib/printLeadCard.ts"]

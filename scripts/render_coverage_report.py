@@ -51,8 +51,9 @@ PYTHON_SUITES = (
     ("job-tracker scripts", "scripts/"),
 )
 # Every Python file must reach this line coverage. scripts/coverage.sh and the
-# CI workflow enforce the same number with check_per_file_coverage.py
-# (tests/test_render_coverage_report.py keeps the three in step).
+# CI workflow enforce the same number with check_per_file_coverage.py, and
+# pending-actions-ui/vitest.config.ts enforces it for the page
+# (tests/test_coverage_gate_config.py keeps the four in step).
 PER_FILE_FLOOR = 85
 
 
@@ -178,10 +179,16 @@ def ui_files() -> tuple[dict, list[dict]]:
             }
         )
     files.sort(key=lambda row: (row["linesPct"] is None, row["linesPct"] or 0, row["file"]))
+    below = sum(1 for row in files if row["linesPct"] is not None and row["linesPct"] < PER_FILE_FLOOR)
     suite = {
         "name": "Pending Actions UI",
-        "note": "Vitest measures the print preview module only. The rest of the UI is outside this run.",
+        "note": (
+            f"Every file under pending-actions-ui/src must reach {PER_FILE_FLOOR}% line coverage "
+            f"(npm test fails otherwise); {below} {'is' if below == 1 else 'are'} below it. "
+            "Lowest line coverage first."
+        ),
         "score": None,
+        "belowFloor": below,
         "linesCovered": total["lines"]["covered"],
         "linesTotal": total["lines"]["total"],
         "branchesCovered": total["branches"]["covered"],

@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest'
-import { filterThreads, formatMessageTime, isSkippedThread, leadsWithoutThread, type ThreadSummary } from './conversations'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  fetchThread,
+  fetchThreads,
+  filterThreads,
+  formatMessageTime,
+  isSkippedThread,
+  leadsWithoutThread,
+  type ThreadSummary,
+} from './conversations'
 import type { GlobalSearchResult } from '../priorityQueue'
 
 function thread(over: Partial<ThreadSummary>): ThreadSummary {
@@ -74,5 +82,46 @@ describe('thread helpers', () => {
     expect(formatMessageTime('')).toBe('')
     expect(formatMessageTime('yesterday')).toBe('yesterday')
     expect(formatMessageTime('2026-11-03T10:00:00+00:00')).toMatch(/2026/)
+  })
+})
+
+describe('loading conversations from the local API', () => {
+  const respond = (body: unknown, ok = true, status = 200) =>
+    vi.fn().mockResolvedValue({ ok, status, json: async () => body } as Response)
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('asks for the thread list', async () => {
+    const fetchMock = respond({ ok: true, threads: THREADS })
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(fetchThreads()).resolves.toEqual(THREADS)
+    expect(fetchMock).toHaveBeenCalledWith('/api/conversations', { cache: 'no-store' })
+  })
+
+  it('asks for one thread by its lead key', async () => {
+    const open = { thread: { ...THREADS[0], messages: [] }, compose: { draft: 'Hi Sam,' } }
+    const fetchMock = respond(open)
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(fetchThread('globex::ml engineer')).resolves.toEqual(open)
+    expect(fetchMock).toHaveBeenCalledWith('/api/conversations?key=globex%3A%3Aml%20engineer', { cache: 'no-store' })
+  })
+
+  it('passes on the API error, or names the failed status', async () => {
+    vi.stubGlobal('fetch', respond({ ok: false, error: 'No lead with that key.' }))
+    await expect(fetchThread('nobody::nothing')).rejects.toThrow('No lead with that key.')
+    vi.stubGlobal('fetch', respond({}, false, 502))
+    await expect(fetchThreads()).rejects.toThrow('Conversations request failed (502).')
+  })
+
+  it('says the API could not be reached when the request or its JSON fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    await expect(fetchThreads()).rejects.toThrow('Could not reach the local API on mini1 for conversations.')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => { throw new SyntaxError('not json') } }),
+    )
+    await expect(fetchThreads()).rejects.toThrow('Could not reach the local API on mini1 for conversations.')
   })
 })
