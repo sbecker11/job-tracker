@@ -139,6 +139,26 @@ describe('checkMessage against their message', () => {
     expect(ids(body('Thanks for the details.'), { theirMessage: 'Is your CV up to date?' })).toEqual(['answer:resume'])
   })
 
+  it('reads the accented spelling of résumé, in their message and in the reply', () => {
+    const plain = body('Thanks for the details.')
+    for (const theirs of [
+      'Please send your résumé.',
+      'Could you send me your résumé?',
+      'Is your résumé current?',
+      'Please send over your Résumé, thanks.',
+      'Please send your resumé',
+      'Please send your re\u0301sume\u0301.', // e + combining accent, as some keyboards type it
+    ]) {
+      expect(ids(plain, { theirMessage: theirs })).toEqual(['answer:resume'])
+      expect(ids(body("I've attached my résumé."), { theirMessage: theirs })).toEqual([])
+      expect(ids(body('My résumé, as requested, is attached.'), { theirMessage: theirs })).toEqual([])
+    }
+    // Still whole words only.
+    expect(ids(plain, { theirMessage: 'Shall we resumed the thread? Is the cvs export done?' })).toEqual([])
+    expect(ids(plain, { theirMessage: 'Please send your resume.' })).toEqual(['answer:resume'])
+    expect(ids(body('I will presume nothing.'), { theirMessage: 'Please send your resume.' })).toEqual(['answer:resume'])
+  })
+
   it('reads their message only for a reply, not for a follow-up or a decline', () => {
     const theirs = 'What is your expected rate? Please send me your resume. Do you have time to talk tomorrow?'
     const text = body('Thanks for the details.')
