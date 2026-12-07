@@ -70,6 +70,10 @@ function dismissUrl(item: ContactPriorityItem): string | null {
   return `dlr://dismiss?${helperQuery({ kind, key: item.normalizedKey, message_id: item.messageId })}`
 }
 
+/** Shown over the empty reply box of a card that came with no generated draft.
+ * Message sent? logs the exact text, so the box is where that text comes from. */
+const NO_DRAFT_HINT = 'No generated draft — write your reply here, or paste what you sent.'
+
 /** Message sent? wiring for a Clarify detail card: RecordReply for LinkedIn
  * unmatched, a logged reply for leads, else a Sent-folder scan. */
 function clarifySentProps(
@@ -86,21 +90,27 @@ function clarifySentProps(
     pageBusy: boolean
   },
 ): Pick<MessageActionsProps, 'messageSentHref' | 'onMessageSent' | 'messageSentDone' | 'messageSentBusy'> {
+  // These two log the exact text (LOG-1), and the server refuses a send with
+  // none. With an empty box there is nothing to log, so the button stays off
+  // until something is written or pasted (a card with no generated draft).
+  const hasText = Boolean(text.trim())
   if (ctx.recordable && item.messageId) {
     return {
-      messageSentHref: recordReplyUrl(item.messageId, item.recruiterName || '', text),
-      onMessageSent: () => ctx.onReplyRecorded?.(item),
+      messageSentHref: hasText ? recordReplyUrl(item.messageId, item.recruiterName || '', text) : undefined,
+      onMessageSent: hasText ? () => ctx.onReplyRecorded?.(item) : undefined,
       messageSentDone: ctx.acknowledged,
       messageSentBusy: ctx.busy,
     }
   }
   if (item.normalizedKey) {
     return {
-      messageSentHref: leadStatusUrl(item.normalizedKey, item.status || 'new', '', {
-        channel: item.channel === 'linkedin' ? 'linkedin' : 'email',
-        message: text,
-      }),
-      onMessageSent: () => ctx.onLeadActioned?.(item.id, true),
+      messageSentHref: hasText
+        ? leadStatusUrl(item.normalizedKey, item.status || 'new', '', {
+            channel: item.channel === 'linkedin' ? 'linkedin' : 'email',
+            message: text,
+          })
+        : undefined,
+      onMessageSent: hasText ? () => ctx.onLeadActioned?.(item.id, true) : undefined,
     }
   }
   return {
@@ -743,17 +753,16 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
                     <pre className="draft original-message-body">{item.messageBody}</pre>
                   </details>
                 )}
-                {item.draftReply ? (
-                  <textarea
-                    className="draft followup-edit"
-                    rows={Math.max(6, draftOf(item).split('\n').length + 1)}
-                    value={draftOf(item)}
-                    onChange={(e) => setDrafts((d) => ({ ...d, [item.id]: e.target.value }))}
-                    aria-label="Reply message (editable)"
-                  />
-                ) : (
-                  <p className="empty-hint">No generated draft — reply from the thread/inbox.</p>
+                {!item.draftReply && (
+                  <p className="empty-hint">{NO_DRAFT_HINT}</p>
                 )}
+                <textarea
+                  className="draft followup-edit"
+                  rows={Math.max(6, draftOf(item).split('\n').length + 1)}
+                  value={draftOf(item)}
+                  onChange={(e) => setDrafts((d) => ({ ...d, [item.id]: e.target.value }))}
+                  aria-label="Reply message (editable)"
+                />
                 <DetailMessageActions
                   item={item}
                   text={draftOf(item)}
@@ -818,21 +827,20 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
                     <strong>Send the message</strong> to {item.recruiterName || 'recruiter'}
                     {item.recruiterEmail ? ` (${item.recruiterEmail})` : ''} — attach résumé + cover
                     letter, then click Message sent? and Package sent?
-                    {item.draftReply && (
-                      <textarea
-                        className="draft followup-edit"
-                        rows={Math.max(6, draftOf(item).split('\n').length + 1)}
-                        value={draftOf(item)}
-                        onChange={(e) => setDrafts((d) => ({ ...d, [item.id]: e.target.value }))}
-                        aria-label="Reply message (editable)"
-                      />
-                    )}
+                    {!item.draftReply && <span className="empty-hint"> {NO_DRAFT_HINT}</span>}
+                    <textarea
+                      className="draft followup-edit"
+                      rows={Math.max(6, draftOf(item).split('\n').length + 1)}
+                      value={draftOf(item)}
+                      onChange={(e) => setDrafts((d) => ({ ...d, [item.id]: e.target.value }))}
+                      aria-label="Reply message (editable)"
+                    />
                     <DetailMessageActions
                       item={item}
                       text={draftOf(item)}
                       onTextChange={(t) => setDrafts((d) => ({ ...d, [item.id]: t }))}
                       messageSentHref={
-                        item.normalizedKey
+                        item.normalizedKey && draftOf(item).trim()
                           ? leadStatusUrl(item.normalizedKey, item.status || 'package_generated', '', {
                               channel: item.channel === 'linkedin' ? 'linkedin' : 'email',
                               message: draftOf(item),
