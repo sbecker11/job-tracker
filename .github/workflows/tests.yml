@@ -22,8 +22,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
-      # fail_under = 80 in pyproject.toml's [tool.coverage.report] makes
-      # pytest-cov (via --cov) exit non-zero if coverage drops below 80%,
-      # so this step is both the test run and the coverage gate.
+      # What is measured (src/job_tracker and scripts/) comes from
+      # [tool.coverage.run] source in pyproject.toml, hence the bare --cov.
+      # fail_under = 80 in [tool.coverage.report] makes pytest-cov exit
+      # non-zero if the combined total drops below 80%, so this step is both
+      # the test run and the total-coverage gate.
       - name: Run tests with coverage
-        run: python -m pytest tests/ --cov=job_tracker --cov-branch --cov-report=term-missing
+        run: python -m pytest tests/ --cov --cov-branch --cov-report=term-missing --cov-report=json:coverage.json
+
+      # The per-file gate: every measured Python file has at least 85% of its
+      # lines covered. A new file with no tests fails here.
+      - name: Every Python file is at least 85% covered
+        run: python scripts/check_per_file_coverage.py --fail-under 85
