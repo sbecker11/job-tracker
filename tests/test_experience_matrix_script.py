@@ -44,9 +44,9 @@ CATALOG = {
     ],
 }
 REPLY = {
-    "Python": {"rows": ["eng-acme"], "no_evidence": ""},
-    "Kafka": {"rows": ["eng-initech"], "no_evidence": "Four months only."},
-    "Java": {"rows": ["proj-widget"], "no_evidence": ""},
+    "Python": {"rows": [{"id": "eng-acme", "quote": "Python batch jobs"}], "no_evidence": ""},
+    "Kafka": {"rows": [{"id": "eng-initech", "quote": "Kafka streams"}], "no_evidence": "Four months only."},
+    "Java": {"rows": [{"id": "proj-widget", "quote": "Java service"}], "no_evidence": ""},
     "Rust": {"rows": [], "no_evidence": ""},
 }
 
@@ -139,14 +139,14 @@ def test_lead_writes_the_matrix_into_the_package_folder(box, capsys):
     assert "3 skills; 3 need an LLM mapping" in out and "on fake-model" in out
     lines = out.splitlines()
     kafka = next(line for line in lines if line.split()[:2] == ["1", "Kafka"])
-    assert kafka.split()[2:4] == ["4", "1"] and kafka.endswith("Four months only. | Initech")
+    assert kafka.split()[2:4] == ["4", "1"] and kafka.endswith('Four months only. | Initech ("Kafka streams")')
     python = next(line for line in lines if line.split()[:2] == ["2", "Python"])
-    assert python.split()[2:4] == ["36", "3"]
+    assert python.split()[2:4] == ["36", "3"] and python.endswith('Acme (consulting) ("Python batch jobs")')
     rust = next(line for line in lines if line.split()[:2] == ["3", "Rust"])
     assert rust.split()[2:4] == ["0", "0"] and em.NO_ROWS_NOTE in rust
     assert "LLM calls: 1; spent ~$0.0123" in out
     assert lines[-1] == f"Wrote {box.default_out}"
-    assert "Acme (consulting)" in _cells(box.default_out)
+    assert 'Acme (consulting) ("Python batch jobs")' in _cells(box.default_out)
     assert _digest(box.db) == before, "the database file is not written"
 
 
@@ -195,7 +195,7 @@ def test_skills_file_overrides_the_leads_skills(box, tmp_path, capsys):
     assert box.llm.sent == [["Java", "Python"]]
     assert "--required-only has no effect with --skills-file" in out
     assert box.default_out.exists(), "still the lead's package folder"
-    assert "widget-engine" in _cells(box.default_out)
+    assert 'widget-engine ("Java service")' in _cells(box.default_out)
 
 
 def test_out_overrides_the_package_folder(box, tmp_path):

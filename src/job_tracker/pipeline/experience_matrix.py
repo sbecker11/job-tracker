@@ -6,9 +6,11 @@ engagement (a first and last month) or project (the months with commits), each
 with free text saying what was done and with which tools.
 
 Two steps, kept apart on purpose:
-1. Map: one LLM call says which catalog rows support which skill. Answers are
-   cached per skill, so the same skill gets the same rows for every lead and
-   only new skills are sent.
+1. Map: one LLM call says which catalog rows support which skill, with a
+   quote from each row's evidence text. A row is kept only when its quote is
+   really in that text, so every counted row can be checked by eye. Answers
+   are cached per skill, so the same skill gets the same rows for every lead
+   and only new skills are sent.
 2. Count: plain arithmetic over the supporting rows. No model is involved, so
    the numbers can be checked by hand against the catalog.
 
@@ -50,8 +52,11 @@ ROUNDINGS = ("ceil", "round")
 NO_MAPPING_NOTE = "No mapping returned."
 NO_ROWS_NOTE = "No evidence in the catalog."
 MAX_NOTE_CHARS = 300
-MAX_TOKENS = 8000
+MAX_TOKENS = 12000
 STEP = "experience_matrix_map"
+# Part of every cache key. Bump it when the prompt or the reply shape changes,
+# so mappings made under the old rules are asked for again.
+MAPPING_VERSION = 2
 
 # (system prompt, user prompt) -> (parsed JSON reply, cost in USD or None)
 LLMCall = Callable[[str, str], tuple[dict[str, Any], float | None]]
@@ -84,9 +89,13 @@ class Catalog:
 @dataclass
 class SkillMapping:
     skill: str
-    row_ids: list[str]
+    quotes: dict[str, str]  # supporting row id -> words copied from that row's evidence; catalog order
     no_evidence: str
     mapped: bool = True  # False when the model's reply left this skill out
+
+    @property
+    def row_ids(self) -> list[str]:
+        return list(self.quotes)
 
 
 @dataclass
@@ -247,17 +256,30 @@ SYSTEM_PROMPT = f"""You decide which rows of one candidate's evidence catalog su
 The input is one JSON object: "catalog" (one row per engagement or project, each with an id, a name, \
 its dates, and evidence text describing what was done and with which tools) and "skills" (the skills to map).
 
+How to work: go through every catalog row for every skill. Do not stop at the first rows that fit. \
+Cite each row whose evidence text
+- names the skill, or
+- names a tool that is unambiguously an instance of the skill (FastAPI or PySpark shows Python; S3 or \
+Lambda shows AWS; React together with Express shows full-stack development), or
+- names the skill by another common name.
+
 Rules:
 - Cite only ids that appear in the catalog. Never invent an id.
 - A row supports a skill only when its evidence text shows that skill was actually used in that row. \
 A row's name or dates are not evidence.
-- Be conservative. When the evidence text does not clearly show the skill, leave the row out. A related \
-or neighbouring tool does not count, and neither does general background.
+- Every cited row needs a "quote": the shortest phrase from that row's evidence text that shows the \
+skill (a few words, 12 at most), copied exactly, character for character. Do not paraphrase it, do not \
+shorten it with "...", and do not join words from separate places. A quote that is not found in that \
+row's evidence text is thrown away together with the row.
+- A row with no phrase to quote must be left out.
+- Be conservative about what counts. A related or neighbouring tool does not count when it is merely \
+similar (Flask is not FastAPI; JavaScript is not TypeScript), and neither does general background.
 - For each skill also give "no_evidence": a short note (max 25 words) naming the part of the skill \
 that the catalog does not support. Use an empty string when the catalog supports the skill fully.
 
 Output ONLY one JSON object, no prose, no markdown fences, with one key per skill exactly as given:
-{{"<skill exactly as given>": {{"rows": ["<catalog id>", ...], "no_evidence": "<note, or empty>"}}, ...}}
+{{"<skill exactly as given>": {{"rows": [{{"id": "<catalog id>", "quote": "<words copied from that \
+row's evidence>"}}, ...], "no_evidence": "<note, or empty>"}}, ...}}
 A skill no row supports gets "rows": [] and a note such as "{NO_ROWS_NOTE}"
 """
 
@@ -290,7 +312,8 @@ def catalog_fingerprint(catalog: Catalog) -> str:
 
 
 def mapping_key(skill: str, fingerprint: str) -> str:
-    return hashlib.sha256(f"{normalize_skill(skill)}\x00{fingerprint}".encode()).hexdigest()[:32]
+    text = f"v{MAPPING_VERSION}\x00{normalize_skill(skill)}\x00{fingerprint}"
+    return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 
 def user_prompt(skills: list[str], catalog: Catalog) -> str:
@@ -300,15 +323,34 @@ def user_prompt(skills: list[str], catalog: Catalog) -> str:
     return json.dumps({"catalog": rows, "skills": skills}, ensure_ascii=False, indent=1)
 
 
-def _clean_ids(value: Any, catalog: Catalog) -> list[str]:
-    """Known ids only, each once, in catalog order."""
-    cited = {v for v in value if isinstance(v, str)} if isinstance(value, list) else set()
-    return [r.id for r in catalog.rows if r.id in cited]
+def _fold(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip().casefold()
+
+
+def quote_in_evidence(quote: Any, row: EvidenceRow) -> bool:
+    """The one check on a cited row: its quote, with whitespace collapsed and
+    case folded, is a non-empty part of that row's evidence text read the same way."""
+    folded = _fold(quote) if isinstance(quote, str) else ""
+    return bool(folded) and folded in _fold(row.evidence)
+
+
+def _checked_rows(value: Any, catalog: Catalog) -> dict[str, str]:
+    """Cited rows that pass: a known id with a quote found in that row's
+    evidence. Each row once, in catalog order. Anything else (an unknown id,
+    no quote, a quote that is not in the evidence, a bare id) is dropped."""
+    by_id = catalog.by_id()
+    kept: dict[str, str] = {}
+    for item in value if isinstance(value, list) else []:
+        row = by_id.get(item.get("id")) if isinstance(item, dict) and isinstance(item.get("id"), str) else None
+        if row is not None and row.id not in kept and quote_in_evidence(item.get("quote"), row):
+            kept[row.id] = re.sub(r"\s+", " ", item["quote"]).strip()
+    return {r.id: kept[r.id] for r in catalog.rows if r.id in kept}
 
 
 def validate_mapping(data: Any, skills: list[str], catalog: Catalog) -> list[SkillMapping]:
-    """The model's reply, checked: unknown ids dropped, the caller's skill
-    order kept, and a skill the reply left out marked as not mapped."""
+    """The model's reply, checked: rows without a real quote and unknown ids
+    dropped, the caller's skill order kept, and a skill the reply left out
+    marked as not mapped."""
     replies: dict[str, Any] = {}
     if isinstance(data, dict):
         for name, value in data.items():
@@ -317,20 +359,23 @@ def validate_mapping(data: Any, skills: list[str], catalog: Catalog) -> list[Ski
     for skill in skills:
         got = replies.get(normalize_skill(skill))
         if not isinstance(got, dict):
-            out.append(SkillMapping(skill=skill, row_ids=[], no_evidence=NO_MAPPING_NOTE, mapped=False))
+            out.append(SkillMapping(skill=skill, quotes={}, no_evidence=NO_MAPPING_NOTE, mapped=False))
             continue
-        ids = _clean_ids(got.get("rows"), catalog)
+        quotes = _checked_rows(got.get("rows"), catalog)
         note = re.sub(r"\s+", " ", str(got.get("no_evidence") or "")).strip()[:MAX_NOTE_CHARS]
-        out.append(SkillMapping(skill=skill, row_ids=ids, no_evidence=note or ("" if ids else NO_ROWS_NOTE)))
+        out.append(SkillMapping(skill=skill, quotes=quotes, no_evidence=note or ("" if quotes else NO_ROWS_NOTE)))
     return out
 
 
 def _from_cache(entry: Any, skill: str, catalog: Catalog) -> SkillMapping | None:
+    """A cached mapping, re-checked against today's evidence text. An entry
+    with a row that no longer passes is not used: the skill is asked again."""
     if not isinstance(entry, dict) or not isinstance(entry.get("rows"), list):
         return None
-    return SkillMapping(
-        skill=skill, row_ids=_clean_ids(entry["rows"], catalog), no_evidence=str(entry.get("no_evidence") or "")
-    )
+    quotes = _checked_rows(entry["rows"], catalog)
+    if len(quotes) != len(entry["rows"]):
+        return None
+    return SkillMapping(skill=skill, quotes=quotes, no_evidence=str(entry.get("no_evidence") or ""))
 
 
 def _cached_mappings(skills: list[str], catalog: Catalog, cache: dict[str, Any]) -> dict[str, SkillMapping]:
@@ -407,7 +452,7 @@ def map_skills(
             if mapping.mapped:
                 cache[mapping_key(mapping.skill, fingerprint)] = {
                     "skill": normalize_skill(mapping.skill),
-                    "rows": mapping.row_ids,
+                    "rows": [{"id": row_id, "quote": quote} for row_id, quote in mapping.quotes.items()],
                     "no_evidence": mapping.no_evidence,
                 }
         _write(path, cache)
@@ -436,12 +481,13 @@ def lead_skill_names(conn: sqlite3.Connection, job_key: str, *, required_only: b
 
 
 def build_matrix(mappings: list[SkillMapping], catalog: Catalog) -> list[MatrixRow]:
-    """One row per skill. A supporting catalog row counts in full."""
+    """One row per skill. A supporting catalog row counts in full, and is
+    listed with the quote that earned it: Name ("quote")."""
     by_id = catalog.by_id()
     out: list[MatrixRow] = []
     for number, mapping in enumerate(mappings, 1):
-        rows = [by_id[i] for i in mapping.row_ids if i in by_id]
-        months = months_of_experience(rows)
+        cited = [(by_id[i], quote) for i, quote in mapping.quotes.items() if i in by_id]
+        months = months_of_experience(row for row, _ in cited)
         out.append(
             MatrixRow(
                 number=number,
@@ -449,7 +495,7 @@ def build_matrix(mappings: list[SkillMapping], catalog: Catalog) -> list[MatrixR
                 months=months,
                 years=years_of_experience(months, catalog.years_rounding),
                 no_evidence=mapping.no_evidence,
-                rows_counted="; ".join(r.name for r in rows),
+                rows_counted="; ".join(f'{row.name} ("{quote}")' for row, quote in cited),
             )
         )
     return out

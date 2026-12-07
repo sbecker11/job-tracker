@@ -217,6 +217,17 @@ def test_catalog_defaults():
 # --- mapping: prompt, validation, cache --------------------------------------
 
 
+def cite(*pairs: tuple[str, str]) -> list[dict[str, str]]:
+    """Cited rows in the reply's shape: (catalog id, quote from that row's evidence)."""
+    return [{"id": row_id, "quote": quote} for row_id, quote in pairs]
+
+
+PYTHON_ACME = ("eng-acme", "Wrote Python batch jobs")
+PYTHON_GLOBEX = ("eng-globex", "Python admin tools")
+KAFKA_INITECH = ("eng-initech", "Kafka event streams")
+JAVA_WIDGET = ("proj-widget", "Java service")
+
+
 def test_prompt_states_the_rules_and_carries_the_catalog():
     catalog = _catalog()
     system = em.SYSTEM_PROMPT
@@ -224,6 +235,14 @@ def test_prompt_states_the_rules_and_carries_the_catalog():
     assert "only when its evidence text shows that skill was actually used" in system
     assert "Be conservative" in system
     assert '"no_evidence"' in system and "empty string when the catalog supports the skill fully" in system
+    # The quote rule: every cited row carries words copied from its own evidence.
+    assert 'Every cited row needs a "quote"' in system and "copied exactly" in system
+    assert "A row with no phrase to quote must be left out" in system
+    assert '{"id": "<catalog id>", "quote": "<words copied from that row\'s evidence>"}' in system
+    # Recall: every row is read for every skill; an unambiguous instance counts, a merely similar tool does not.
+    assert "go through every catalog row for every skill" in system
+    assert "unambiguously an instance of the skill" in system and "by another common name" in system
+    assert "Flask is not FastAPI" in system and "JavaScript is not TypeScript" in system
     sent = json.loads(em.user_prompt(["Python", "Kafka"], catalog))
     assert sent["skills"] == ["Python", "Kafka"]
     assert sent["catalog"][0] == {
@@ -236,21 +255,65 @@ def test_prompt_states_the_rules_and_carries_the_catalog():
     assert [r["id"] for r in sent["catalog"]] == ["eng-acme", "eng-globex", "eng-initech", "proj-widget"]
 
 
-def test_validate_mapping_drops_unknown_ids_and_keeps_the_callers_order():
+def test_quote_in_evidence_ignores_case_and_spacing_only():
+    row = _catalog().by_id()["eng-acme"]  # "Wrote Python batch jobs on a widget cluster and loaded ..."
+    assert em.quote_in_evidence("Python batch jobs", row)
+    assert em.quote_in_evidence("  python   BATCH\n jobs ", row)
+    assert em.quote_in_evidence("PostgreSQL.", row)
+    assert not em.quote_in_evidence("Python jobs", row)  # words from separate places
+    assert not em.quote_in_evidence("Python batch job runs", row)
+    assert not em.quote_in_evidence("Kafka", row)
+    for nothing in ("", "   ", None, 7, ["Python"]):
+        assert not em.quote_in_evidence(nothing, row)
+
+
+def test_validate_mapping_keeps_only_rows_with_a_real_quote():
     catalog = _catalog()
     reply = {
-        "Kafka": {"rows": ["eng-initech", "eng-made-up", 7], "no_evidence": ""},
-        "python": {"rows": ["eng-globex", "eng-acme", "eng-acme"], "no_evidence": "  No  production\nweb use. "},
+        "Python": {
+            "rows": [
+                {"id": "eng-globex", "quote": "python  ADMIN tools"},  # case and spacing differ: kept
+                {"id": "eng-acme", "quote": "Python on a cluster"},  # not in the evidence: dropped
+                {"id": "eng-initech", "quote": "Wrote Python batch jobs"},  # another row's words: dropped
+                {"id": "proj-widget", "quote": ""},  # empty quote: dropped
+                {"id": "eng-made-up", "quote": "Python"},  # unknown id: dropped
+            ],
+            "no_evidence": "",
+        },
+        "Kafka": {"rows": ["eng-initech", {"id": "eng-initech"}, {"quote": "Kafka"}, 7], "no_evidence": ""},
+        "PostgreSQL": {"rows": cite(("proj-widget", "PostgreSQL store"), ("eng-acme", "into PostgreSQL"))},
+    }
+    got = {m.skill: m for m in em.validate_mapping(reply, ["Python", "Kafka", "PostgreSQL"], catalog)}
+    assert got["Python"].quotes == {"eng-globex": "python ADMIN tools"}
+    assert got["Python"].row_ids == ["eng-globex"] and got["Python"].no_evidence == ""
+    # A bare id (the old reply shape), a row with no quote, and a row with no id are all dropped.
+    assert got["Kafka"].quotes == {} and got["Kafka"].no_evidence == em.NO_ROWS_NOTE and got["Kafka"].mapped
+    # Rows come back in catalog order whatever order the reply used.
+    assert list(got["PostgreSQL"].quotes.items()) == [
+        ("eng-acme", "into PostgreSQL"),
+        ("proj-widget", "PostgreSQL store"),
+    ]
+
+
+def test_validate_mapping_keeps_the_callers_order_and_marks_missing_skills():
+    catalog = _catalog()
+    reply = {
+        "Kafka": {"rows": cite(KAFKA_INITECH), "no_evidence": ""},
+        "python": {
+            "rows": cite(PYTHON_GLOBEX, PYTHON_ACME, ("eng-acme", "batch jobs")),
+            "no_evidence": "  No  production\nweb use. ",
+        },
         "Rust": {"rows": [], "no_evidence": ""},
         "Go": {"rows": "eng-acme"},
         "Scala": "eng-acme",
-        "Never asked for": {"rows": ["eng-acme"]},
+        "Never asked for": {"rows": cite(PYTHON_ACME)},
     }
     got = em.validate_mapping(reply, ["Python", "Kafka", "Rust", "Go", "Scala", "Haskell"], catalog)
     assert [m.skill for m in got] == ["Python", "Kafka", "Rust", "Go", "Scala", "Haskell"]
     by = {m.skill: m for m in got}
-    # Reply key in another case still matches; ids come back once each, in catalog order.
+    # Reply key in another case still matches; a row cited twice counts once, with its first quote.
     assert by["Python"].row_ids == ["eng-acme", "eng-globex"]
+    assert by["Python"].quotes["eng-acme"] == "Wrote Python batch jobs"
     assert by["Python"].no_evidence == "No production web use."
     assert by["Kafka"].row_ids == ["eng-initech"] and by["Kafka"].no_evidence == ""
     assert by["Rust"].row_ids == [] and by["Rust"].no_evidence == em.NO_ROWS_NOTE and by["Rust"].mapped
@@ -260,9 +323,15 @@ def test_validate_mapping_drops_unknown_ids_and_keeps_the_callers_order():
         assert not by[missing].mapped
 
 
+def test_a_note_from_the_model_is_kept_when_every_row_is_dropped():
+    reply = {"FastAPI": {"rows": cite(("eng-globex", "FastAPI endpoints")), "no_evidence": "Only Flask-like tools."}}
+    got = em.validate_mapping(reply, ["FastAPI"], _catalog())
+    assert got[0].quotes == {} and got[0].no_evidence == "Only Flask-like tools."
+
+
 def test_validate_mapping_with_a_reply_that_is_not_an_object():
     got = em.validate_mapping(["Python"], ["Python"], _catalog())
-    assert got == [em.SkillMapping("Python", [], "No mapping returned.", mapped=False)]
+    assert got == [em.SkillMapping("Python", {}, "No mapping returned.", mapped=False)]
 
 
 def test_unique_skills_and_normalizing():
@@ -279,8 +348,8 @@ def test_second_run_makes_no_llm_call(tmp_path):
     cache = tmp_path / "skills" / "experience_matrix_map.json"
     llm = FakeLLM(
         {
-            "Python": {"rows": ["eng-acme", "eng-globex"], "no_evidence": ""},
-            "Kafka": {"rows": ["eng-initech"], "no_evidence": "Only four months."},
+            "Python": {"rows": cite(PYTHON_ACME, PYTHON_GLOBEX), "no_evidence": ""},
+            "Kafka": {"rows": cite(KAFKA_INITECH), "no_evidence": "Only four months."},
         }
     )
     first = em.map_skills(["Python", "Kafka"], catalog, call_llm=llm, cache_path=cache)
@@ -291,9 +360,9 @@ def test_second_run_makes_no_llm_call(tmp_path):
     second = em.map_skills(["Kafka", "Python"], catalog, call_llm=llm, cache_path=cache)
     assert len(llm.calls) == 1, "every skill was cached: no call"
     assert second.llm_calls == 0 and second.cost_usd == 0.0
-    assert [(m.skill, m.row_ids, m.no_evidence) for m in second.mappings] == [
-        ("Kafka", ["eng-initech"], "Only four months."),
-        ("Python", ["eng-acme", "eng-globex"], ""),
+    assert [(m.skill, m.quotes, m.no_evidence) for m in second.mappings] == [
+        ("Kafka", dict([KAFKA_INITECH]), "Only four months."),
+        ("Python", dict([PYTHON_ACME, PYTHON_GLOBEX]), ""),
     ]
     assert em.pending_skills(["Python", "Kafka", "Rust"], catalog, cache_path=cache) == ["Rust"]
 
@@ -301,9 +370,9 @@ def test_second_run_makes_no_llm_call(tmp_path):
 def test_only_new_skills_are_sent_and_all_in_one_call(tmp_path):
     catalog = _catalog()
     cache = tmp_path / "map.json"
-    llm = FakeLLM({"Python": {"rows": ["eng-acme"]}})
+    llm = FakeLLM({"Python": {"rows": cite(PYTHON_ACME)}})
     em.map_skills(["Python"], catalog, call_llm=llm, cache_path=cache)
-    llm.reply = {"Java": {"rows": ["proj-widget"]}, "Kafka": {"rows": ["eng-initech"]}}
+    llm.reply = {"Java": {"rows": cite(JAVA_WIDGET)}, "Kafka": {"rows": cite(KAFKA_INITECH)}}
     # "python" is the cached skill in another case; "JAVA" repeats "Java".
     result = em.map_skills(["Java", "python", "Kafka", "JAVA"], catalog, call_llm=llm, cache_path=cache)
     assert len(llm.calls) == 2
@@ -318,7 +387,7 @@ def test_only_new_skills_are_sent_and_all_in_one_call(tmp_path):
 def test_same_skill_under_another_spelling_shares_the_cache(tmp_path):
     catalog = _catalog()
     cache = tmp_path / "map.json"
-    llm = FakeLLM({"PostgreSQL": {"rows": ["eng-acme", "proj-widget"]}})
+    llm = FakeLLM({"PostgreSQL": {"rows": cite(("eng-acme", "into PostgreSQL"), ("proj-widget", "PostgreSQL store"))}})
     em.map_skills(["PostgreSQL"], catalog, call_llm=llm, cache_path=cache)
     again = em.map_skills(["postgres"], catalog, call_llm=llm, cache_path=cache)
     assert len(llm.calls) == 1
@@ -327,7 +396,7 @@ def test_same_skill_under_another_spelling_shares_the_cache(tmp_path):
 
 def test_changing_evidence_text_invalidates_the_cache(tmp_path):
     cache = tmp_path / "map.json"
-    llm = FakeLLM({"Python": {"rows": ["eng-acme"]}})
+    llm = FakeLLM({"Python": {"rows": cite(PYTHON_ACME)}})
     before = _catalog()
     em.map_skills(["Python"], before, call_llm=llm, cache_path=cache)
 
@@ -353,7 +422,7 @@ def test_changing_evidence_text_invalidates_the_cache(tmp_path):
 def test_skill_missing_from_the_reply_is_reported_and_asked_again(tmp_path):
     catalog = _catalog()
     cache = tmp_path / "map.json"
-    llm = FakeLLM({"Python": {"rows": ["eng-acme"]}})
+    llm = FakeLLM({"Python": {"rows": cite(PYTHON_ACME)}})
     result = em.map_skills(["Python", "Kafka"], catalog, call_llm=llm, cache_path=cache)
     assert [(m.skill, m.row_ids, m.no_evidence) for m in result.mappings] == [
         ("Python", ["eng-acme"], ""),
@@ -362,18 +431,44 @@ def test_skill_missing_from_the_reply_is_reported_and_asked_again(tmp_path):
     assert em.pending_skills(["Python", "Kafka"], catalog, cache_path=cache) == ["Kafka"]
 
 
-def test_cache_file_holds_ids_only_and_bad_entries_are_ignored(tmp_path):
+def test_cache_file_holds_ids_and_quotes_and_bad_entries_are_not_used(tmp_path):
     catalog = _catalog()
     cache = tmp_path / "map.json"
-    em.map_skills(["Python"], catalog, call_llm=FakeLLM({"Python": {"rows": ["eng-acme"]}}), cache_path=cache)
+    em.map_skills(["Python"], catalog, call_llm=FakeLLM({"Python": {"rows": cite(PYTHON_ACME)}}), cache_path=cache)
     stored = json.loads(cache.read_text(encoding="utf-8"))
     key = em.mapping_key("Python", em.catalog_fingerprint(catalog))
-    assert stored == {key: {"skill": "python", "rows": ["eng-acme"], "no_evidence": ""}}
+    assert stored == {key: {"skill": "python", "rows": cite(PYTHON_ACME), "no_evidence": ""}}
     assert CATALOG["engagements"][0]["evidence"] not in cache.read_text(encoding="utf-8")
 
-    stored[key] = {"rows": "eng-acme"}  # damaged by hand
-    cache.write_text(json.dumps(stored), encoding="utf-8")
+    def reuse(entry) -> bool:
+        cache.write_text(json.dumps({key: entry}), encoding="utf-8")
+        return em.pending_skills(["Python"], catalog, cache_path=cache) == []
+
+    assert reuse({"rows": cite(PYTHON_ACME, PYTHON_GLOBEX), "no_evidence": ""})
+    assert reuse({"rows": []})
+    # The same check as for a fresh reply: a cached row whose quote is not in the evidence is not trusted.
+    assert not reuse({"rows": cite(PYTHON_ACME, ("eng-globex", "Python web services"))})
+    assert not reuse({"rows": ["eng-acme"]})  # an entry in the old shape, without quotes
+    assert not reuse({"rows": "eng-acme"})  # damaged by hand
+    assert not reuse("eng-acme")
+
+
+def test_mappings_cached_before_the_quote_rule_are_not_reused(tmp_path, monkeypatch):
+    catalog = _catalog()
+    cache = tmp_path / "map.json"
+    fingerprint = em.catalog_fingerprint(catalog)
+    current = em.mapping_key("Python", fingerprint)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(em, "MAPPING_VERSION", em.MAPPING_VERSION - 1)
+        older = em.mapping_key("Python", fingerprint)
+    assert em.MAPPING_VERSION >= 2 and older != current
+
+    cache.write_text(json.dumps({older: {"skill": "python", "rows": cite(PYTHON_ACME)}}), encoding="utf-8")
     assert em.pending_skills(["Python"], catalog, cache_path=cache) == ["Python"]
+    llm = FakeLLM({"Python": {"rows": cite(PYTHON_GLOBEX)}})
+    result = em.map_skills(["Python"], catalog, call_llm=llm, cache_path=cache)
+    assert len(llm.calls) == 1 and result.mappings[0].row_ids == ["eng-globex"]
+    assert set(json.loads(cache.read_text(encoding="utf-8"))) == {older, current}
 
 
 def test_default_cache_path_is_under_var_skills(tmp_path, monkeypatch):
@@ -407,14 +502,16 @@ class _Client:
 
 def test_default_llm_call_goes_through_the_shared_json_helper(tmp_path, capsys):
     catalog = _catalog()
-    client = _Client({"Python": {"rows": ["eng-globex"], "no_evidence": ""}})
+    client = _Client({"Python": {"rows": cite(PYTHON_GLOBEX), "no_evidence": ""}})
     result = em.map_skills(["Python"], catalog, model="grok-4.7", client=client, cache_path=tmp_path / "map.json")
     assert len(client.requests) == 1
     request = client.requests[0]
     assert request["system"] == em.SYSTEM_PROMPT and request["model"] == "grok-4.7"
+    assert request["max_tokens"] == em.MAX_TOKENS == 12000
+    assert request["thinking"] == {"type": "disabled"}
     assert json.loads(request["messages"][0]["content"])["skills"] == ["Python"]
     assert result.llm_calls == 1 and result.cost_usd > 0
-    assert result.mappings[0].row_ids == ["eng-globex"]
+    assert result.mappings[0].quotes == {"eng-globex": "Python admin tools"}
     assert f"[llm {em.STEP}]" in capsys.readouterr().out
 
 
@@ -465,9 +562,13 @@ def test_lead_skill_names_required_first_then_preferred(tmp_path):
 def _matrix() -> list[em.MatrixRow]:
     catalog = _catalog()
     mappings = [
-        em.SkillMapping("Python", ["eng-acme", "eng-initech"], ""),
-        em.SkillMapping("R&D <platforms> \"quoted\"", ["eng-globex", "proj-widget", "eng-gone"], "No R&D of <new> kinds.\x07"),
-        em.SkillMapping("Rust", [], em.NO_ROWS_NOTE),
+        em.SkillMapping("Python", {"eng-acme": "Wrote Python batch jobs", "eng-initech": "Kafka event streams"}, ""),
+        em.SkillMapping(
+            'R&D <platforms> "quoted"',
+            {"eng-globex": "REST endpoints", "proj-widget": "Java service", "eng-gone": "anything"},
+            "No R&D of <new> kinds.\x07",
+        ),
+        em.SkillMapping("Rust", {}, em.NO_ROWS_NOTE),
     ]
     return em.build_matrix(mappings, catalog)
 
@@ -479,13 +580,15 @@ def test_build_matrix_counts_whole_rows():
         (2, 'R&D <platforms> "quoted"', 7, 1),
         (3, "Rust", 0, 0),
     ]
-    assert rows[0].rows_counted == "Acme (consulting); Initech"
-    assert rows[1].rows_counted == "Globex; widget-engine"  # an id not in the catalog is not counted
+    assert rows[0].rows_counted == 'Acme (consulting) ("Wrote Python batch jobs"); Initech ("Kafka event streams")'
+    # An id not in the catalog is not counted.
+    assert rows[1].rows_counted == 'Globex ("REST endpoints"); widget-engine ("Java service")'
     assert rows[2].rows_counted == "" and rows[2].no_evidence == em.NO_ROWS_NOTE
 
 
 def test_build_matrix_uses_the_catalogs_rounding():
-    half_up = em.build_matrix([em.SkillMapping("Python", ["eng-acme", "eng-initech"], "")], _catalog(years_rounding="round"))
+    mapping = em.SkillMapping("Python", {"eng-acme": "Python", "eng-initech": "Kafka"}, "")
+    half_up = em.build_matrix([mapping], _catalog(years_rounding="round"))
     assert (half_up[0].months, half_up[0].years) == (38, 3)
 
 
@@ -494,7 +597,7 @@ def test_format_table():
     lines = text.splitlines()
     assert lines[0].split()[:4] == ["#", "Skills", "Months", "Years"]
     assert lines[1].split()[:4] == ["1", "Python", "38", "4"]
-    assert lines[1].endswith("- | Acme (consulting); Initech")
+    assert lines[1].endswith('- | Acme (consulting) ("Wrote Python batch jobs"); Initech ("Kafka event streams")')
     assert lines[3].endswith(f"{em.NO_ROWS_NOTE} | -")
     assert em.format_table([]).count("\n") == 0
 
@@ -564,7 +667,7 @@ def test_xlsx_round_trip(tmp_path):
         (38, True),
         (4, True),
         ("", False),
-        ("Acme (consulting); Initech", False),
+        ('Acme (consulting) ("Wrote Python batch jobs"); Initech ("Kafka event streams")', False),
     ]
     assert table[2][1] == ('R&D <platforms> "quoted"', False)
     assert table[2][4] == ("No R&D of <new> kinds.", False)  # the control character is gone
