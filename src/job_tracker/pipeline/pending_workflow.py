@@ -54,9 +54,97 @@ _GMAIL_API_ID_RE = re.compile(r"^[0-9a-f]{10,}$", re.I)
 _LINKEDIN_COMBINING_JOINER = "\u034f"
 
 
+# LinkedIn closes every notification email with the same block: a rule, who the
+# mail was intended for, "Learn why we included this", "You are receiving ...
+# emails.", Unsubscribe and Help links carrying long tracking parameters, and
+# its copyright and trademark lines. A reply that quotes the notification
+# carries the same block behind "> " marks, re-wrapped by the mail client.
+_LI_FOOTER_START_RE = re.compile(r"(?i)^[>\s]*This email was intended for\b")
+_LI_FOOTER_ANCHOR_RE = re.compile(r"(?i)^[>\s]*Learn why we included this\b")
+_LI_FOOTER_END_RE = re.compile(r"(?i)registered trademarks of LinkedIn|\bLinkedIn Corporation,")
+_LI_FOOTER_PROOF_RE = re.compile(r"(?i)Learn why we included this|\bLinkedIn Corporation,")
+_LI_FOOTER_RULE_RE = re.compile(r"^[>\s]*[-–—_]{5,}\s*$")
+_LI_FOOTER_LINK_LINE_RE = re.compile(
+    r"(?i)^[>\s]*(?:Learn why we included this|Unsubscribe|Help|Manage your job alerts)[:.]?\s*"
+    r"<?https?://(?:[\w-]+\.)*linkedin\.com/\S*(?:\s*·\s*Help:?\s*<?https?://(?:[\w-]+\.)*linkedin\.com/\S*)?\s*$"
+)
+# The longest footer seen is 13 lines (quoted and re-wrapped); 30 leaves room
+# without letting a start line pair up with an unrelated end line far below.
+_LI_FOOTER_MAX_LINES = 30
+
+
+def _linkedin_footer_end(lines: list[str], start: int) -> int | None:
+    """Index of the footer's last line when a LinkedIn footer starts at
+    `start`, else None. "This email was intended for" alone is not proof: other
+    senders' confidentiality notices open the same way."""
+    window = lines[start : start + _LI_FOOTER_MAX_LINES]
+    if not any(_LI_FOOTER_PROOF_RE.search(line) for line in window):
+        return None
+    end = next((i for i, line in enumerate(window) if _LI_FOOTER_END_RE.search(line)), None)
+    if end is None:
+        return None
+    # The copyright line is followed by the trademark line; stop there, so a
+    # second footer further down the same mail is handled on its own.
+    while end + 1 < len(window) and _LI_FOOTER_END_RE.search(window[end + 1]):
+        end += 1
+    return start + end
+
+
+def strip_linkedin_footer(text: str) -> str:
+    """Remove LinkedIn's notification footer from a message body.
+
+    The one owner of "what is LinkedIn's footer" (REQUIREMENTS CARD-20): the
+    page's message text and the communications text file both call it. The
+    block is removed from its first line to its trademark line, with the rule
+    above it, wherever it sits and whether or not it is quoted. A footer line
+    left on its own (Learn why, Unsubscribe, Help or Manage your job alerts,
+    followed by a linkedin.com link) is removed too. Everything else stays,
+    blank lines included, and a body without the footer comes back unchanged.
+    """
+    body = text or ""
+    if "linkedin" not in body.lower():
+        return body
+    lines = body.split("\n")
+    kept: list[str] = []
+    removed = False
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        end = None
+        if _LI_FOOTER_START_RE.match(line) or _LI_FOOTER_ANCHOR_RE.match(line):
+            end = _linkedin_footer_end(lines, i)
+        if end is not None:
+            # The rule LinkedIn draws above its footer goes with it.
+            back = len(kept)
+            while back and not kept[back - 1].strip(" \t\r>"):
+                back -= 1
+            if back and _LI_FOOTER_RULE_RE.match(kept[back - 1]):
+                del kept[back - 1 :]
+            removed = True
+            i = end + 1
+            continue
+        if _LI_FOOTER_LINK_LINE_RE.match(line):
+            removed = True
+            i += 1
+            continue
+        kept.append(line)
+        i += 1
+    return "\n".join(kept) if removed else body
+
+
 def clean_message_body_for_display(text: str) -> str:
-    """Strip LinkedIn's invisible tracking-pixel padding for on-screen display."""
-    return (text or "").replace(_LINKEDIN_COMBINING_JOINER, "")
+    """Message text as the page shows it: LinkedIn's invisible tracking-pixel
+    padding and its notification footer (`strip_linkedin_footer`) are removed.
+    The stored `body_text` is left untouched."""
+    body = (text or "").replace(_LINKEDIN_COMBINING_JOINER, "")
+    cleaned = strip_linkedin_footer(body)
+    if cleaned == body:
+        return body
+    # Blank lines and bare quote marks left hanging where the footer was go too.
+    lines = cleaned.split("\n")
+    while lines and not lines[-1].strip(" \t\r>"):
+        lines.pop()
+    return "\n".join(lines).rstrip()
 
 
 def _gmail_api_id_for_conversations(convs: list, preferred: str = "") -> str:

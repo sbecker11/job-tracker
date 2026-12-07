@@ -502,3 +502,27 @@ def test_status_timeline_lists_stages_oldest_first_and_folds_decline():
     assert labels[:3] == ["Found", "Pursued", "Applied"]
     assert labels[3].startswith("Declined — ")
     assert "Closed - skipped" not in labels
+
+
+def test_linkedin_footer_is_removed_where_it_sits_and_later_text_is_kept():
+    """CARD-20: the export uses the shared footer stripper, so a line written
+    after the footer is no longer cut away with it."""
+    body = (
+        "Thanks for the details, a few questions before we talk.\n"
+        "Is the role fully remote, and is it W2 or 1099?\n\n"
+        "----------------------------------------\n"
+        "This email was intended for Shawn Becker (Senior Software & Data Engineer)\n"
+        "Learn why we included this: https://www.linkedin.com/help/linkedin/answer/4788?midToken=AAAA1111\n"
+        "You are receiving LinkedIn notification emails.\n"
+        "Unsubscribe: https://www.linkedin.com/comm/mypreferences/u/emailunsub?midToken=AAAA1111\n"
+        "Help: https://www.linkedin.com/help/linkedin/answer/67?midToken=AAAA1111\n"
+        "© 2026 LinkedIn Corporation, 1000 West Maude Avenue, Sunnyvale, CA 94085.\n"
+        "LinkedIn and the LinkedIn logo are registered trademarks of LinkedIn.\n"
+        "Weekends are fine for a call.\n"
+    )
+    cleaned = clean_body_for_history(body, summary="")
+    assert cleaned.endswith("Weekends are fine for a call.")
+    assert "fully remote" in cleaned
+    for gone in ("intended for", "Learn why", "Unsubscribe", "Help:", "LinkedIn Corporation", "midToken"):
+        assert gone not in cleaned
+

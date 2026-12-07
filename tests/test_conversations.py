@@ -90,6 +90,26 @@ def test_threads_are_listed_newest_message_first(conn):
     assert threads[0]["company"] == "Globex" and threads[0]["status"] == "new"
 
 
+def test_linkedin_footer_is_not_shown_in_a_thread_or_in_their_message(conn):
+    """CARD-20: the thread and the reply form show the message without LinkedIn's footer."""
+    key = _lead(conn, "Acme")
+    footer = (
+        "----------------------------------------\n"
+        "This email was intended for Shawn Becker (Senior Software & Data Engineer)\n"
+        "Learn why we included this: https://www.linkedin.com/help/linkedin/answer/4788?midToken=AAAA1111\n"
+        "You are receiving LinkedIn notification emails.\n"
+        "Unsubscribe: https://www.linkedin.com/comm/mypreferences/u/emailunsub?midToken=AAAA1111\n"
+        "Help: https://www.linkedin.com/help/linkedin/answer/67?midToken=AAAA1111\n"
+        "© 2026 LinkedIn Corporation, 1000 West Maude Avenue, Sunnyvale, CA 94085.\n"
+        "LinkedIn and the LinkedIn logo are registered trademarks of LinkedIn."
+    )
+    _msg(conn, key, "a1", "inbound", "2026-11-01T10:00:00+00:00", body=f"{PITCH}\n\n{footer}",
+         contact_id=_contact(conn, key))
+    (thread,) = conversation_threads(conn, job_key=key)
+    assert [m["body"] for m in thread["messages"]] == [PITCH]
+    assert thread_compose(conn, key)["theirMessage"] == PITCH
+
+
 def test_times_are_compared_as_datetimes_not_strings(conn):
     """TURN-3: 09:30-06:00 is 15:30 UTC, after 14:00+00:00, though it sorts first as text."""
     key = _lead(conn, "Acme")
