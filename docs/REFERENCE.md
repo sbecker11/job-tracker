@@ -394,8 +394,9 @@ python scripts/triage_recruiter_inbox.py --rejection-cooldown-days 30
 
 ```bash
 # Full suite with line + branch coverage (uses .venv when present; installs
-# pytest-cov into that env if missing). Exits non-zero on test failure.
-# Also prints a soft per-file ≥90% report (see COVERAGE.md).
+# pytest-cov into that env if missing). Exits non-zero on a test failure or
+# when any Python file in src/job_tracker/ or scripts/ is below 85% line
+# coverage. Files under the 90% target are listed too (see COVERAGE.md).
 ./scripts/coverage.sh
 
 # Or a focused subset without coverage:

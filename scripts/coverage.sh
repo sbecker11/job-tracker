@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run the job-tracker test suite with line + branch coverage.
+# Run the job-tracker test suite with line + branch coverage, then check that
+# every Python file (src/job_tracker/ and scripts/) is at least 85% covered.
 # Usage: ./scripts/coverage.sh   (from repo root, or any cwd)
 set -euo pipefail
 
@@ -49,8 +50,10 @@ fi
 echo
 
 set +e
+# Bare --cov: what is measured (src/job_tracker and scripts/) is set once,
+# in pyproject.toml [tool.coverage.run] source.
 "$PY" -m pytest tests/ \
-  --cov=job_tracker \
+  --cov \
   --cov-branch \
   --cov-report=term \
   --cov-report=json:coverage.json \
@@ -105,7 +108,13 @@ else:
 print("  Colors: green ≥90% · yellow ≥70% · red <70%")
 PY
   echo
-  "$PY" "$ROOT/scripts/check_per_file_coverage.py" --threshold 90 || true
+  # The enforced floor: every measured Python file (src/job_tracker/ and
+  # scripts/) has at least 85% of its lines covered. Files under the 90%
+  # target are listed too, as a to-do, without failing.
+  "$PY" "$ROOT/scripts/check_per_file_coverage.py" --threshold 90 --fail-under 85 || per_file_rc=$?
 fi
 
-exit "$pytest_rc"
+if (( pytest_rc != 0 )); then
+  exit "$pytest_rc"
+fi
+exit "${per_file_rc:-0}"

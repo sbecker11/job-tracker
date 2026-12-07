@@ -64,20 +64,22 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 
 [tool.coverage.run]
-source = ["job_tracker"]
+# Both folders of Python source are measured: the package and scripts/.
+# "scripts" is a directory relative to the repo root, so run from there.
+source = ["job_tracker", "scripts"]
 branch = true
 omit = [
     "*/__main__.py",
 ]
 
 [tool.coverage.report]
-# Enforced floor — raised 70 -> 80 on 2026-08-19 to match the user's
-# workspace-wide "at least 80% test coverage" policy and wire a CI gate
-# (see .github/workflows/tests.yml); actual combined coverage (~88%) was
-# already comfortably clear of 80, so this only tightens the enforced
-# floor, it doesn't require new tests. Hard fail_under=90 is still
-# deferred; use scripts/check_per_file_coverage.py for per-file reporting
-# (see COVERAGE.md).
+# Two gates, both run by scripts/coverage.sh and .github/workflows/tests.yml:
+#   1. fail_under below: the combined (lines + branches) total for the whole
+#      measured source. Raised 70 -> 80 on 2026-08-19.
+#   2. scripts/check_per_file_coverage.py --fail-under 85: every measured
+#      file, in src/job_tracker/ and in scripts/, has at least 85% of its
+#      lines covered (added 2026-12-06; see COVERAGE.md). This is the stricter
+#      one: a new file with no tests fails it even when the total barely moves.
 fail_under = 80
 show_missing = true
 skip_covered = false

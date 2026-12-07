@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "regen": "cd .. && .venv/bin/python scripts/render_pending_actions.py --no-rescore",
     "test": "vitest run --coverage",
-    "coverage": "cd .. && .venv/bin/python -m pytest -q --cov=job_tracker --cov-branch --cov-report= && cd pending-actions-ui && vitest run --coverage && cd .. && .venv/bin/python scripts/render_coverage_report.py"
+    "coverage": "cd .. && .venv/bin/python -m pytest -q --cov --cov-branch --cov-report= && cd pending-actions-ui && vitest run --coverage && cd .. && .venv/bin/python scripts/render_coverage_report.py"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.14.10",
