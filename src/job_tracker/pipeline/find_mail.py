@@ -83,8 +83,16 @@ def _snippet(text: str) -> str:
     return collapsed[: _SNIPPET_LEN - 1] + "…"
 
 
+# Every LIKE below is written with this, so `%`, `_` and a backslash typed into the
+# search box are looked for as themselves (see `_like`).
+_LIKE = "LIKE ? ESCAPE '\\'"
+
+
 def _like(query: str) -> str:
-    return f"%{query.lower().strip()}%"
+    text = query.lower().strip()
+    for ch in ("\\", "%", "_"):
+        text = text.replace(ch, "\\" + ch)
+    return f"%{text}%"
 
 
 def imap_search_criteria(query: str) -> str:
@@ -225,7 +233,7 @@ def search_db(
         columns = _table_columns(conn, table)
         if not columns or key_col not in columns:
             continue
-        where = " OR ".join(f"lower(ifnull({col}, '')) LIKE ?" for col in columns)
+        where = " OR ".join(f"lower(ifnull({col}, '')) {_LIKE}" for col in columns)
         params: list[str] = [like] * len(columns)
         try:
             rows = conn.execute(f"SELECT * FROM {table} WHERE {where}", params).fetchall()
@@ -250,7 +258,7 @@ def search_db(
 
     unmatched_cols = _table_columns(conn, "unmatched_messages")
     if unmatched_cols:
-        where = " OR ".join(f"lower(ifnull({col}, '')) LIKE ?" for col in unmatched_cols)
+        where = " OR ".join(f"lower(ifnull({col}, '')) {_LIKE}" for col in unmatched_cols)
         try:
             unmatched_rows = conn.execute(
                 f"SELECT * FROM unmatched_messages WHERE {where}",
@@ -293,7 +301,7 @@ def search_db(
 
     processed_cols = _table_columns(conn, "processed_messages")
     if processed_cols:
-        where = " OR ".join(f"lower(ifnull({col}, '')) LIKE ?" for col in processed_cols)
+        where = " OR ".join(f"lower(ifnull({col}, '')) {_LIKE}" for col in processed_cols)
         try:
             processed_rows = conn.execute(
                 f"SELECT * FROM processed_messages WHERE {where}",

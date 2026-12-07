@@ -214,6 +214,31 @@ def test_two_copies_of_the_same_unmatched_mail_are_one_row(conn, root):
     assert "folder_path" not in hits[0]
 
 
+@pytest.mark.parametrize(
+    ("query", "found"),
+    [
+        ("data_engineer", ["Opening: data_engineer"]),
+        ("50%", ["Rate is 50% remote"]),
+        ("a\\b", ["Path a\\b"]),
+        ("__", []),
+        ("%%", []),
+    ],
+)
+def test_percent_and_underscore_in_a_search_are_plain_characters(conn, root, query, found):
+    subjects = ["Opening: data_engineer", "Opening: data engineer", "Rate is 50% remote", "Rate is 500 a day", "Path a\\b"]
+    for n, subject in enumerate(subjects):
+        conn.execute(
+            "INSERT INTO unmatched_messages (message_id, direction, from_address, subject, body_text, detected_at) "
+            "VALUES (?, 'inbound', ?, ?, '', '2026-08-01T10:00:00+00:00')",
+            (f"mid-{n}", f"sender{n}@example.org", subject),
+        )
+    conn.commit()
+
+    hits = search_db(conn, query, output_root=root)
+
+    assert sorted(h["subject"] for h in hits) == sorted(found)
+
+
 def test_unmatched_body_is_the_snippet_and_long_text_is_trimmed(conn, root):
     record_unmatched_message(
         conn,
