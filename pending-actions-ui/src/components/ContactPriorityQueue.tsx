@@ -82,6 +82,8 @@ function clarifySentProps(
     onLeadActioned?: (itemId: string, hide: boolean) => void
     acknowledged: boolean
     busy: boolean
+    /** The page is regenerating, scanning or checking the inbox: it drops a scan request. */
+    pageBusy: boolean
   },
 ): Pick<MessageActionsProps, 'messageSentHref' | 'onMessageSent' | 'messageSentDone' | 'messageSentBusy'> {
   if (ctx.recordable && item.messageId) {
@@ -102,7 +104,9 @@ function clarifySentProps(
     }
   }
   return {
-    onMessageSent: ctx.onReplySent ? () => ctx.onReplySent!(item) : undefined,
+    // Off while the page is busy: App ignores the request then, and the
+    // button would show a tick for a Sent scan that never ran.
+    onMessageSent: ctx.onReplySent && !ctx.pageBusy ? () => ctx.onReplySent!(item) : undefined,
     messageSentDone: ctx.acknowledged,
     messageSentBusy: ctx.busy,
   }
@@ -210,6 +214,7 @@ interface Props {
   /** Ack keys whose RecordReply confirm hasn't come back yet. */
   replyRecordPending?: Record<string, number>
   replyScanningId?: string
+  /** App's `busy`: a Sent-scan request made now would be dropped. */
   replyScanBusy?: boolean
   /** Switch to the Duplicates filter, focused on this lead's group. */
   onViewDuplicates?: (normalizedKey: string, firstDuplicateKey?: string) => void
@@ -257,6 +262,7 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
   replySentDone = {},
   replyRecordPending = {},
   replyScanningId = '',
+  replyScanBusy = false,
   onViewDuplicates,
   onJumpToSurvivor,
   highlightKey,
@@ -760,6 +766,7 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
                     onLeadActioned,
                     acknowledged: replyAcknowledged,
                     busy: replyScanning || replyRecording,
+                    pageBusy: replyScanBusy,
                   })}
                 />
                 {!item.normalizedKey && item.messageId && declineReasons.length > 0 && (

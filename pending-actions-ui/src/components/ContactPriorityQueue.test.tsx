@@ -1315,6 +1315,24 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
     expect((button(view.host, 'Message sent?') as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('keeps Message sent off while the page is busy, because the page would ignore the scan request', async () => {
+    // App drops onReplySent while it is regenerating, scanning another row or
+    // checking the inbox; a click then must not show a tick for a scan that never ran.
+    const onReplySent = vi.fn()
+    const items = unmatched({ channel: 'email', messageId: 'gmail:abc123', replyPlan: PAT_EMAIL_PLAN })
+    const view = await show(items, { onReplySent, replyScanningId: 'some-other-row', replyScanBusy: true })
+    await click(button(view.host, 'Show steps'))
+    const off = button(view.host, 'Message sent?') as HTMLButtonElement
+    expect(off.disabled).toBe(true)
+    await click(off)
+    expect(onReplySent).not.toHaveBeenCalled()
+    expect(findButton(view.host, 'Message sent ✓')).toBeUndefined()
+
+    await view.rerender(queue(items, { onReplySent }))
+    await click(button(view.host, 'Message sent?'))
+    expect(onReplySent).toHaveBeenCalledTimes(1)
+  })
+
   it('locks Message sent by the reply id when the pitch has no message id', async () => {
     const items = unmatched({ kind: 'lead', messageId: undefined, replyId: 'reply-77' })
     const { host } = await show(items, { onReplySent: vi.fn(), replySentDone: { 'reply-77': true }, declineReasons: REASONS })
