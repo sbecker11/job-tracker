@@ -159,6 +159,8 @@ def test_ingest_without_contact_note_or_documents(db_path):
     (conversation,) = _rows(db_path, "SELECT * FROM job_conversations")
     assert conversation["contact_id"] is None
     assert conversation["summary"] == "status: still_waiting"
+    # "Still waiting" records an application that was sent: the candidate's own message.
+    assert conversation["direction"] == "outbound"
     assert _count(db_path, "job_documents") == 0
 
 
@@ -170,6 +172,11 @@ def test_ingest_maps_each_status_to_its_stage(db_path, status):
 
     (lead,) = _rows(db_path, "SELECT normalized_key, status FROM job_leads")
     assert lead == {"normalized_key": key, "status": backfill._STATUS_STAGE[status]}
+    # An application sent is outbound; what came back from the company
+    # (a rejection, an interview, a closed req) is inbound.
+    (conversation,) = _rows(db_path, "SELECT direction FROM job_conversations")
+    expected = "outbound" if backfill._STATUS_STAGE[status] == "applied" else "inbound"
+    assert conversation["direction"] == expected
 
 
 def test_ingest_rejects_an_unknown_status_before_writing(db_path):
@@ -227,7 +234,11 @@ def test_main_writes_the_backlog_into_the_test_database_only(db_path, proxy, cap
     assert len({c["job_key"] for c in status_entries}) == EXPECTED_LEADS - 1
     drafted = next(lead for lead in leads if lead["status"] == "package_generated")
     assert drafted["normalized_key"] not in {c["job_key"] for c in conversations}
-    assert all(c["direction"] == "inbound" for c in conversations)
+    applied_keys = {lead["normalized_key"] for lead in leads if lead["status"] == "applied"}
+    assert applied_keys
+    for c in status_entries:
+        assert c["direction"] == ("outbound" if c["job_key"] in applied_keys else "inbound")
+    assert all(c["direction"] == "inbound" for c in conversations if c not in status_entries)
 
     # The folder root is empty, so no document is recorded.
     assert _count(db_path, "job_documents") == 0

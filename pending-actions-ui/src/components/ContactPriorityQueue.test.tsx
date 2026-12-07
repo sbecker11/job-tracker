@@ -48,6 +48,7 @@ const PITCH = 'Hello, are you open to a contract Data Engineer role?'
 const DRAFT = 'Hi Pat,\n\nHappy to talk this week.'
 const DRAFT_SAM = 'Hi Sam,\n\nThe résumé and cover letter are attached.'
 const FOLLOWUP = 'Hi Lee,\n\nChecking in on the Platform Engineer role.'
+const NO_DRAFT_HINT = 'No generated draft — write your reply here, or paste what you sent.'
 
 const REASONS: DeclineReason[] = [
   { code: 'location', label: 'Not remote', sentence: 'I am only looking at remote roles.' },
@@ -1195,14 +1196,33 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
     expect(view.host.querySelector('details.original-message')).toBeNull()
   })
 
-  it('says there is no draft when none was generated, and has nothing to copy', async () => {
+  it('gives an empty reply box when no draft was generated, with nothing to copy or log yet', async () => {
     const { host } = await show(unmatched({ draftReply: undefined }))
     await click(button(host, 'Show steps'))
-    expect(detail(rows(host)[0])!.querySelector('.empty-hint')?.textContent).toBe(
-      'No generated draft — reply from the thread/inbox.',
-    )
-    expect(replyBox(host)).toBeNull()
+    expect(detail(rows(host)[0])!.querySelector('.empty-hint')?.textContent).toBe(NO_DRAFT_HINT)
+    expect(replyBox(host)!.value).toBe('')
     expect((button(host, 'Copy message') as HTMLButtonElement).disabled).toBe(true)
+    expect((button(host, 'Message sent?') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('records what is written into the empty box of a pitch with no draft', async () => {
+    const posted = stubLogApi()
+    const onReplyRecorded = vi.fn()
+    const { host } = await show(unmatched({ draftReply: undefined }), { onReplyRecorded })
+    await click(button(host, 'Show steps'))
+    await type(replyBox(host)!, 'Hi Pat, Tuesday works.')
+    expect((button(host, 'Message sent?') as HTMLButtonElement).disabled).toBe(false)
+    await click(button(host, 'Message sent?'))
+    expect(posted.map((p) => p.body)).toEqual([
+      {
+        scheme: 'recordreply',
+        message_id: MESSAGE_ID,
+        name: 'Pat Example',
+        text: 'Hi Pat, Tuesday works.',
+        channel: 'linkedin',
+      },
+    ])
+    expect(onReplyRecorded).toHaveBeenCalledTimes(1)
   })
 
   it('turns Send message on after the copy, pointing at the LinkedIn conversation', async () => {
@@ -1467,9 +1487,16 @@ describe('ContactPriorityQueue steps for a tracked Clarify lead with no draft', 
       declineReasons: REASONS,
     })
     await click(button(view.host, 'Show steps'))
+    await type(replyBox(view.host)!, 'Hi Pat, Tuesday works.')
     await click(button(view.host, 'Message sent?'))
     expect(posted.map((p) => p.body)).toEqual([
-      { scheme: 'leadstatus', key: ACME_KEY, status: 'pursued', sent_channel: 'email' },
+      {
+        scheme: 'leadstatus',
+        key: ACME_KEY,
+        status: 'pursued',
+        sent_channel: 'email',
+        sent_message: 'Hi Pat, Tuesday works.',
+      },
     ])
     // The row is known to the page by the inbound message it answers.
     expect(onLeadActioned).toHaveBeenCalledWith('gmail:abc123', true)
@@ -1481,10 +1508,38 @@ describe('ContactPriorityQueue steps for a tracked Clarify lead with no draft', 
     const posted = stubLogApi()
     const { host } = await show(clarify())
     await click(button(host, 'Show steps'))
+    await type(replyBox(host)!, 'Hi Pat, Tuesday works.')
     await click(button(host, 'Message sent?'))
     expect(posted.map((p) => p.body)).toEqual([
-      { scheme: 'leadstatus', key: ACME_KEY, status: 'new', sent_channel: 'linkedin' },
+      {
+        scheme: 'leadstatus',
+        key: ACME_KEY,
+        status: 'new',
+        sent_channel: 'linkedin',
+        sent_message: 'Hi Pat, Tuesday works.',
+      },
     ])
+  })
+
+  it('keeps Message sent? off, and sends nothing, while the reply box is empty', async () => {
+    // The server refuses a send with a channel and no text, so the click used
+    // to end in an error every time. The box is where the text comes from.
+    const posted = stubLogApi()
+    const onLeadActioned = vi.fn()
+    const { host } = await show(clarify(), { onLeadActioned })
+    await click(button(host, 'Show steps'))
+    expect(detail(rows(host)[0])!.querySelector('.empty-hint')?.textContent).toBe(NO_DRAFT_HINT)
+    expect(replyBox(host)!.value).toBe('')
+    const sent = button(host, 'Message sent?') as HTMLButtonElement
+    expect(sent.disabled).toBe(true)
+    await click(sent)
+    expect(posted).toEqual([])
+    expect(onLeadActioned).not.toHaveBeenCalled()
+
+    await type(replyBox(host)!, '   ')
+    expect((button(host, 'Message sent?') as HTMLButtonElement).disabled).toBe(true)
+    await type(replyBox(host)!, 'Hi Pat.')
+    expect((button(host, 'Message sent?') as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('dismisses by lead key', async () => {
@@ -1544,8 +1599,28 @@ describe('ContactPriorityQueue steps for Send résumé', () => {
     expect(steps[1].querySelector('span.btn.disabled')?.textContent).toBe('No folder path')
     expect(findButton(steps[1], 'Open in Finder')).toBeUndefined()
     expect(steps[2].textContent).toContain('Send the message to recruiter — attach résumé + cover letter')
-    expect(replyBox(steps[2])).toBeNull()
+    // No generated draft: an empty box to write or paste into, nothing to copy or log yet.
+    expect(steps[2].querySelector('.empty-hint')?.textContent?.trim()).toBe(NO_DRAFT_HINT)
+    expect(replyBox(steps[2])!.value).toBe('')
     expect((button(steps[2], 'Copy message') as HTMLButtonElement).disabled).toBe(true)
+    expect((button(steps[2], 'Message sent?') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('logs what is written into the empty box of a Send résumé card with no draft', async () => {
+    const posted = stubLogApi()
+    const { host } = await show(send())
+    await click(button(host, 'Show steps'))
+    await type(replyBox(host)!, 'Hi Sam, the résumé is attached.')
+    await click(button(host, 'Message sent?'))
+    expect(posted.map((p) => p.body)).toEqual([
+      {
+        scheme: 'leadstatus',
+        key: GLOBEX_KEY,
+        status: 'package_generated',
+        sent_channel: 'email',
+        sent_message: 'Hi Sam, the résumé is attached.',
+      },
+    ])
   })
 
   it('sends by email after the copy, with the edited message filled in', async () => {
