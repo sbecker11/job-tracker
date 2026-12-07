@@ -371,6 +371,18 @@ describe('MessageActions: Send message', () => {
     expect(host.querySelector('.send-how')).toBeNull()
   })
 
+  it('does not say nothing was found when there is a text route but nothing to open yet', async () => {
+    // Manage Lead builds the SendText link from the message, so an empty box has none.
+    const empty = await compose({ route: TEXT, selfLogHref: '', initial: '' })
+    const off = button(empty, 'Send message')
+    expect(off.tagName).toBe('SPAN')
+    expect(off.title).toBe('Write the message first')
+    cleanup()
+    const noLink = await compose({ route: TEXT })
+    await click(button(noLink, 'Copy message'))
+    expect(button(noLink, 'Send message').title).toBe('No send link for text here; send it yourself, then click Message sent?')
+  })
+
   it('says next to the buttons what the route opens', async () => {
     const mail = await compose({ route: EMAIL })
     expect(mail.querySelector('.send-how')?.textContent).toBe('opens email, filled in')

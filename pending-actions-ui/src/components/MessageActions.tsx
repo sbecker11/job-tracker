@@ -205,7 +205,16 @@ export function MessageActions({
             </span>
           )
         ) : (
-          <span className="btn disabled" title="No email, LinkedIn or phone found">
+          <span
+            className="btn disabled"
+            title={
+              !route
+                ? 'No email, LinkedIn or phone found'
+                : hasText
+                  ? `No send link for ${route.how} here; send it yourself, then click Message sent?`
+                  : 'Write the message first'
+            }
+          >
             Send message
           </span>
         )}
