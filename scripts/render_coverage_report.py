@@ -3,6 +3,7 @@
 
 Reads job-tracker's .coverage (via coverage.py) and the Vitest JSON under
 pending-actions-ui/coverage/. Run the test suites first so those files exist.
+The Python run covers src/job_tracker/ and scripts/; each has its own section.
 """
 
 from __future__ import annotations
@@ -43,46 +44,91 @@ def shorten(text: str, limit: int = 80) -> str:
     return text[: limit - 1].rstrip() + "…"
 
 
-def python_files() -> tuple[dict, list[dict]]:
+# The Python run measures two folders. Each gets its own section, so a script
+# cannot hide behind the package's larger numbers (or the other way round).
+PYTHON_SUITES = (
+    ("job-tracker package", "src/job_tracker/"),
+    ("job-tracker scripts", "scripts/"),
+)
+# Every Python file must reach this line coverage. scripts/coverage.sh and the
+# CI workflow enforce the same number with check_per_file_coverage.py
+# (tests/test_render_coverage_report.py keeps the three in step).
+PER_FILE_FLOOR = 85
+
+
+def load_python_coverage() -> dict:
+    """coverage.py's JSON report for the last Python run (.coverage in ROOT)."""
     with tempfile.NamedTemporaryFile(suffix=".json") as tmp:
         subprocess.check_call(
             [sys.executable, "-m", "coverage", "json", "-o", tmp.name, "--quiet"],
             cwd=ROOT,
         )
-        data = json.loads(Path(tmp.name).read_text())
-    totals = data["totals"]
-    files = []
-    for path, info in data["files"].items():
-        summary = info["summary"]
-        missing = ranges(info.get("missing_lines") or [])
-        files.append(
-            {
-                "file": path,
-                "linesPct": round(100 * summary["covered_lines"] / summary["num_statements"], 1)
-                if summary["num_statements"]
-                else None,
-                "lines": f"{summary['covered_lines']}/{summary['num_statements']}",
-                "branchesPct": round(summary["percent_branches_covered"], 1)
-                if summary["num_branches"]
-                else None,
-                "branches": f"{summary['covered_branches']}/{summary['num_branches']}"
-                if summary["num_branches"]
-                else "—",
-                "missing": missing,
-                "missingShort": shorten(missing),
-            }
-        )
-    files.sort(key=lambda row: (row["linesPct"] is None, row["linesPct"] or 0, row["file"]))
-    suite = {
-        "name": "job-tracker Python",
-        "note": "coverage.py score includes branches. File rows are sorted with the lowest line coverage first.",
-        "score": round(totals["percent_covered"], 1),
-        "linesCovered": totals["covered_lines"],
-        "linesTotal": totals["num_statements"],
-        "branchesCovered": totals["covered_branches"],
-        "branchesTotal": totals["num_branches"],
+        return json.loads(Path(tmp.name).read_text())
+
+
+def python_file_row(path: str, info: dict) -> dict:
+    summary = info["summary"]
+    missing = ranges(info.get("missing_lines") or [])
+    branches = summary.get("num_branches") or 0
+    return {
+        "file": path,
+        "linesPct": round(100 * summary["covered_lines"] / summary["num_statements"], 1)
+        if summary["num_statements"]
+        else None,
+        "lines": f"{summary['covered_lines']}/{summary['num_statements']}",
+        "branchesPct": round(summary["percent_branches_covered"], 1) if branches else None,
+        "branches": f"{summary['covered_branches']}/{branches}" if branches else "—",
+        "missing": missing,
+        "missingShort": shorten(missing),
     }
-    return suite, files
+
+
+def python_suites(data: dict) -> list[tuple[dict, list[dict]]]:
+    """One (suite, files) pair per folder in PYTHON_SUITES that has measured files.
+
+    A measured file outside both folders is reported with the package rather
+    than dropped, so nothing coverage.py measured is missing from the page.
+    """
+    grouped: dict[str, list[tuple[str, dict]]] = {name: [] for name, _ in PYTHON_SUITES}
+    for path, info in data["files"].items():
+        normal = path.replace("\\", "/")
+        owner = next((name for name, prefix in PYTHON_SUITES if normal.startswith(prefix)), PYTHON_SUITES[0][0])
+        grouped[owner].append((path, info))
+
+    suites = []
+    for name, prefix in PYTHON_SUITES:
+        entries = grouped[name]
+        if not entries:
+            continue
+        files = [python_file_row(path, info) for path, info in entries]
+        files.sort(key=lambda row: (row["linesPct"] is None, row["linesPct"] or 0, row["file"]))
+        lines_covered = sum(info["summary"]["covered_lines"] for _, info in entries)
+        lines_total = sum(info["summary"]["num_statements"] for _, info in entries)
+        branches_covered = sum(info["summary"].get("covered_branches") or 0 for _, info in entries)
+        branches_total = sum(info["summary"].get("num_branches") or 0 for _, info in entries)
+        below = sum(1 for row in files if row["linesPct"] is not None and row["linesPct"] < PER_FILE_FLOOR)
+        measured = lines_total + branches_total
+        suites.append(
+            (
+                {
+                    "name": name,
+                    "note": (
+                        f"Every file under {prefix} must reach {PER_FILE_FLOOR}% line coverage; "
+                        f"{below} {'is' if below == 1 else 'are'} below it. "
+                        "The coverage.py score includes branches. Lowest line coverage first."
+                    ),
+                    # Same sum coverage.py uses for its own percentage.
+                    "score": round(100 * (lines_covered + branches_covered) / measured, 1) if measured else None,
+                    "linesCovered": lines_covered,
+                    "linesTotal": lines_total,
+                    "branchesCovered": branches_covered,
+                    "branchesTotal": branches_total,
+                    "belowFloor": below,
+                },
+                files,
+            )
+        )
+    return suites
 
 
 def uncovered_ui_lines() -> dict[str, list[int]]:
@@ -161,6 +207,7 @@ def render(suites: list[tuple[dict, list[dict]]]) -> str:
         "lines": f"{lines_covered:,}/{lines_total:,}",
         "branchesPct": pct(branches_covered, branches_total),
         "branches": f"{branches_covered:,}/{branches_total:,}",
+        "floor": PER_FILE_FLOOR,
         "suites": [
             {"suite": suite, "files": files}
             for suite, files in suites
@@ -251,7 +298,7 @@ const DATA = {data};
 
 function tone(pct) {{
   if (pct == null) return "";
-  if (pct >= 80) return "ok";
+  if (pct >= DATA.floor) return "ok";
   if (pct >= 50) return "warn";
   return "low";
 }}
@@ -263,8 +310,8 @@ function card(label, pct, detail) {{
 }}
 document.getElementById("when").textContent = "Generated " + DATA.generated;
 document.getElementById("cards").innerHTML = [
-  card("Lines, both suites", DATA.linesPct, DATA.lines + " lines"),
-  card("Branches, both suites", DATA.branchesPct, DATA.branches + " branches"),
+  card("Lines, all suites", DATA.linesPct, DATA.lines + " lines"),
+  card("Branches, all suites", DATA.branchesPct, DATA.branches + " branches"),
 ].concat(DATA.suites.map((s) => {{
   const suite = s.suite;
   const detail = suite.score == null
@@ -310,9 +357,7 @@ document.getElementById("filter").addEventListener("input", (e) => {{
 def main() -> None:
     if not UI_SUMMARY.exists():
         sys.exit(f"Missing {UI_SUMMARY}. Run npm test in pending-actions-ui first.")
-    suite_py, files_py = python_files()
-    suite_ui, files_ui = ui_files()
-    OUT.write_text(render([(suite_py, files_py), (suite_ui, files_ui)]))
+    OUT.write_text(render([*python_suites(load_python_coverage()), ui_files()]))
     print(f"Wrote {OUT}")
 
 
