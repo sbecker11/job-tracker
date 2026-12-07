@@ -11,13 +11,12 @@ export default defineConfig({
       // mounts <App /> into #root).
       include: ['src/**/*.{ts,tsx}'],
       exclude: ['src/**/*.test.{ts,tsx}', 'src/**/*.d.ts', 'src/testing/**', 'src/main.tsx'],
-      // Where the suite stood when every file was first measured (2026-12-06).
-      // Raised as tests are added; the goal is 85% of lines per file.
+      // Every measured file needs 85% of its lines covered, or `npm test` fails
+      // (rule and the other places this number is written: ../COVERAGE.md).
+      // Branches, functions and statements are reported, not gated.
       thresholds: {
-        lines: 29,
-        functions: 23,
-        branches: 21,
-        statements: 27,
+        perFile: true,
+        lines: 85,
       },
     },
   },
