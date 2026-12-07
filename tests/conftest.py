@@ -1,4 +1,21 @@
+import atexit
+import os
+import shutil
+import tempfile
+
 import pytest
+
+# Tests never read or write the real home directory. Many modules and scripts
+# work out their default folders from Path.home() when they are imported
+# (~/Desktop/Resumes/2026, ~/Desktop/Unemployment_Claims, ~/CLAUDE.md, the Gmail
+# token folder), and several of them move, rename or rewrite what they find
+# there. Pointing HOME at an empty temporary folder here, before any test
+# module imports job_tracker, means a test that forgets to pass its own
+# tmp_path writes into that folder and not into real résumé packages. It also
+# makes a local run see what CI sees: a home with none of those files.
+_TEST_HOME = tempfile.mkdtemp(prefix="job-tracker-test-home-")
+os.environ["HOME"] = _TEST_HOME
+atexit.register(shutil.rmtree, _TEST_HOME, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
@@ -12,3 +29,27 @@ def _pinned_llm_provider(monkeypatch):
     """Tests do not depend on the developer's .env or on the default provider."""
     monkeypatch.setenv("RECRUITING_LLM_PROVIDER", "anthropic")
     monkeypatch.delenv("RECRUITING_LLM_DAILY_CALL_CAP", raising=False)
+
+
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0", ""}
+
+
+@pytest.fixture(autouse=True)
+def _no_outside_network(monkeypatch):
+    """A test never reaches Gmail, IMAP, an LLM or any other outside host.
+
+    Code that talks to a service is tested with a fake. If a test forgets one,
+    this turns the real connection into a failure instead of a real call.
+    Local sockets (a test HTTP server on 127.0.0.1, unix sockets) still work.
+    """
+    import socket
+
+    real_connect = socket.socket.connect
+
+    def guarded_connect(self, address, *args, **kwargs):
+        host = address[0] if isinstance(address, tuple) else None
+        if host is not None and str(host) not in _LOCAL_HOSTS:
+            raise RuntimeError(f"test tried to open a network connection to {host!r}; use a fake")
+        return real_connect(self, address, *args, **kwargs)
+
+    monkeypatch.setattr(socket.socket, "connect", guarded_connect)
