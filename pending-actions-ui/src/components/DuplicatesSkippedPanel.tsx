@@ -154,6 +154,7 @@ function DuplicateGroupCard({
                   <HistoryLink
                     company={d.company}
                     title={d.title}
+                    normalizedKey={d.normalizedKey}
                     label={`History (${d.commCount})`}
                     titleAttr={`Export and open full communications ODT (${d.commCount} message${d.commCount === 1 ? '' : 's'})`}
                   />

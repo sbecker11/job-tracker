@@ -27,17 +27,19 @@ async function fetchViewComms(href: string): Promise<void> {
 export function HistoryLink({
   company,
   title,
+  normalizedKey,
   label = 'History',
   className = 'btn',
   titleAttr = 'Export and open full communications ODT for this lead',
 }: {
   company?: string
   title?: string
+  normalizedKey?: string
   label?: string
   className?: string
   titleAttr?: string
 }) {
-  const href = viewCommunicationsUrl(company, title)
+  const href = viewCommunicationsUrl(company, title, normalizedKey)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   if (!href) return null

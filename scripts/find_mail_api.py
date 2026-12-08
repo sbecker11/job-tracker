@@ -93,7 +93,10 @@ class FindMailHandler(BaseHTTPRequestHandler):
         if path in {"/api/view-comms", "/view-comms"}:
             company = (qs.get("company") or [""])[0]
             title = (qs.get("title") or [""])[0]
-            result = export_job_history(company=company, title=title, db_path=self.db_path)
+            job_key = (qs.get("key") or [""])[0]
+            result = export_job_history(
+                company=company, title=title, job_key=job_key, db_path=self.db_path
+            )
             if not result.get("ok"):
                 self._send(400 if result.get("error") != "not found" else 404, result)
                 return

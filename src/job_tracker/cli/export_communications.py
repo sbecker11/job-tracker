@@ -40,6 +40,7 @@ from job_tracker.pipeline.store import (
     add_job_document,
     connect,
     get_job,
+    get_job_by_key,
     get_sibling_titles,
     list_job_contacts,
     list_job_conversations,
@@ -746,8 +747,15 @@ def export_job_history(
     title: str,
     db_path: Path = DEFAULT_DB_PATH,
     output_root: Path = DEFAULT_OUTPUT_ROOT,
+    job_key: str = "",
 ) -> dict:
     """Write the communications text file and return a JSON-serializable result.
+
+    ``job_key`` is the lead's stored ``normalized_key``. Give it when you have
+    it: a lead first stored under a placeholder company or title keeps that
+    key after the names are filled in, so the key made from today's company
+    and title does not find it. Without a key, or when the key finds no lead,
+    the lead is looked up by company and title.
 
     Does not open the file — the URL-scheme helper and the local HTTP API
     decide whether to `open` it.
@@ -758,7 +766,9 @@ def export_job_history(
         return {"ok": False, "error": "company and title are required"}
     conn = connect(db_path)
     try:
-        job = get_job(conn, company, title)
+        job = get_job_by_key(conn, job_key.strip()) if job_key.strip() else None
+        if job is None:
+            job = get_job(conn, company, title)
         if job is None:
             return {"ok": False, "error": "not found", "company": company, "title": title}
         job_key = job["normalized_key"]

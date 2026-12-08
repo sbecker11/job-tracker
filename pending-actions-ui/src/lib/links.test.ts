@@ -127,6 +127,13 @@ describe('simple links', () => {
     expect(viewCommunicationsUrl(undefined, 'Data Engineer')).toBeNull()
   })
 
+  it('sends the lead key with the communications export when the card has one', () => {
+    expect(viewCommunicationsUrl('Acme', 'Data Engineer', ' companytbd::role tbd ')).toBe(
+      '/api/view-comms?company=Acme&title=Data%20Engineer&key=companytbd%3A%3Arole%20tbd',
+    )
+    expect(viewCommunicationsUrl('Acme', 'Data Engineer', '  ')).toBe('/api/view-comms?company=Acme&title=Data%20Engineer')
+  })
+
   it('fills Gmail compose with recipient, subject, body and the tracked-inbox BCC', () => {
     const url = new URL(gmailComposeUrl('sam@globex.example', 'RE: ML Engineer', 'Hi Sam,\nThanks.'))
     expect(url.origin + url.pathname).toBe('https://mail.google.com/mail/u/1/')

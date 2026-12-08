@@ -103,7 +103,7 @@ export function LeadDossier({
           </ol>
         )}
         {item.company && item.title ? (
-          <HistoryLink company={item.company} title={item.title} label="Full history" />
+          <HistoryLink company={item.company} title={item.title} normalizedKey={item.normalizedKey} label="Full history" />
         ) : null}
       </div>
     </div>

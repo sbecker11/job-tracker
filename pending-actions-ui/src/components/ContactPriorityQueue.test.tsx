@@ -298,7 +298,7 @@ describe('ContactPriorityQueue list', () => {
     const apply = findButton(row(host, 'Hooli'), 'Apply')!
     expect(href(apply)).toBe('https://jobs.hooli.example/apply/123')
     expect(apply.getAttribute('target')).toBe('_blank')
-    expect(href(findButton(row(host, 'Acme'), 'History'))).toBe('/api/view-comms?company=Acme&title=Data%20Engineer')
+    expect(href(findButton(row(host, 'Acme'), 'History'))).toBe('/api/view-comms?company=Acme&title=Data%20Engineer&key=acme%3A%3Adata%20engineer')
   })
 
   it('says what to do next: the lead\'s own instruction, else its hint, else a pointer to the buttons', async () => {

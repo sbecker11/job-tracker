@@ -224,6 +224,27 @@ def test_view_comms_unknown_lead_is_404_and_opens_nothing(api):
     assert api.opened == []
 
 
+def test_view_comms_finds_a_lead_still_stored_under_its_placeholder_key(api, db):
+    # The lead came in as "CompanyTBD / Role TBD"; the names were filled in
+    # later but the stored key stayed, so company and title alone miss it.
+    key = _lead_with_message(db, company="CompanyTBD", title="Role TBD")
+    conn = connect(db)
+    conn.execute(
+        "UPDATE job_leads SET company = 'Acme', title = 'Data Engineer' WHERE normalized_key = ?", (key,)
+    )
+    conn.commit()
+    conn.close()
+
+    missed, _, _ = api.request("GET", f"/api/view-comms?company=Acme&title={quote('Data Engineer')}")
+    status, result, _ = api.request(
+        "GET", f"/api/view-comms?company=Acme&title={quote('Data Engineer')}&key={quote(key)}"
+    )
+
+    assert missed == 404
+    assert status == 200 and result["ok"] is True and result["count"] == 1
+    assert Path(result["path"]).name == "Communications_Data_Engineer.txt"
+
+
 def test_view_comms_without_a_title_is_400(api):
     status, result, _ = api.request("GET", "/view-comms?company=Acme")
 

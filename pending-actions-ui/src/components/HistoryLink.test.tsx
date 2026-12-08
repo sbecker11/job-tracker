@@ -68,6 +68,11 @@ describe('HistoryLink', () => {
     expect(errorText(host)).toBeUndefined()
   })
 
+  it('links with the lead key so a lead stored under a placeholder key is found', async () => {
+    const { host } = await mount(<HistoryLink company="Acme & Sons" title="Data Engineer" normalizedKey="tbd::role tbd" />)
+    expect(link(host).getAttribute('href')).toBe(`${HREF}&key=tbd%3A%3Arole%20tbd`)
+  })
+
   it('takes its label, style and tooltip from the caller', async () => {
     const { host } = await mount(
       <HistoryLink
