@@ -37,6 +37,7 @@ from job_tracker.cli.import_linkedin_export import _open_read_only  # noqa: E402
 from job_tracker.pipeline.experience_matrix import (  # noqa: E402
     XLSX_NAME,
     CatalogError,
+    MappingError,
     build_matrix,
     format_table,
     lead_skill_names,
@@ -140,7 +141,10 @@ def main(argv: list[str] | None = None) -> int:
         print("Dry run. Nothing written, no LLM call made.")
         return 0
 
-    result = map_skills(skills, catalog, model=args.model)
+    try:
+        result = map_skills(skills, catalog, model=args.model)
+    except MappingError as exc:
+        return _fail(f"{exc}. Nothing was written.")
     rows = build_matrix(result.mappings, catalog)
     assert out_path is not None  # --out is required whenever there is no lead
     write_xlsx(rows, out_path)

@@ -15,6 +15,7 @@ import pytest
 
 from job_tracker.pipeline import experience_matrix as em
 from job_tracker.pipeline import store
+from job_tracker.pipeline.llm_apply import LLMApplyError
 
 CATALOG = {
     "years_rounding": "ceil",
@@ -232,17 +233,26 @@ def test_prompt_states_the_rules_and_carries_the_catalog():
     catalog = _catalog()
     system = em.SYSTEM_PROMPT
     assert "Cite only ids that appear in the catalog" in system
-    assert "only when its evidence text shows that skill was actually used" in system
-    assert "Be conservative" in system
+    # One test for every skill and row pair, and both kinds of error named.
+    assert "would a careful reader of that row's evidence text alone agree" in system
+    assert "a wrong row overstates the candidate and a missed row understates them" in system
     assert '"no_evidence"' in system and "empty string when the catalog supports the skill fully" in system
     # The quote rule: every cited row carries words copied from its own evidence.
     assert 'Every cited row needs a "quote"' in system and "copied exactly" in system
     assert "A row with no phrase to quote must be left out" in system
     assert '{"id": "<catalog id>", "quote": "<words copied from that row\'s evidence>"}' in system
     # Recall: every row is read for every skill; an unambiguous instance counts, a merely similar tool does not.
-    assert "go through every catalog row for every skill" in system
-    assert "unambiguously an instance of the skill" in system and "by another common name" in system
+    assert "for each skill check every catalog row, from the first to the last" in system
+    assert "can only be an instance of the skill" in system and "by another common name" in system
     assert "Flask is not FastAPI" in system and "JavaScript is not TypeScript" in system
+    # What does not count: another vendor's tool, other people's work, facts that are not in the text.
+    assert "BigQuery is Google Cloud, not AWS" in system
+    assert 'leading "full-stack engineers" is not full-stack development' in system
+    assert "A row's name and dates are not evidence" in system
+    # Broad skills and skills that join two things have their own rules.
+    assert "names one of its recognised branches" in system and "a row that shows any of these shows AI" in system
+    assert "Full-stack development needs a user-facing front end" in system
+    assert "does not say the server was written in TypeScript" in system
     sent = json.loads(em.user_prompt(["Python", "Kafka"], catalog))
     assert sent["skills"] == ["Python", "Kafka"]
     assert sent["catalog"][0] == {
@@ -253,6 +263,26 @@ def test_prompt_states_the_rules_and_carries_the_catalog():
         "evidence": CATALOG["engagements"][0]["evidence"],
     }
     assert [r["id"] for r in sent["catalog"]] == ["eng-acme", "eng-globex", "eng-initech", "proj-widget"]
+    # The rows that name a skill outright are found by a text search and sent as a floor.
+    assert sent["named_in"] == {"Python": ["eng-acme", "eng-globex"], "Kafka": ["eng-initech"]}
+    assert '"named_in" comes from a plain text search' in system
+    assert "unless the text says the skill was not used there" in system and "The list is only a floor" in system
+
+
+def test_literal_mentions_are_whole_words_in_catalog_order():
+    catalog = _catalog()
+    assert em.literal_mentions("python", catalog) == ["eng-acme", "eng-globex"]
+    assert em.literal_mentions("PostgreSQL", catalog) == ["eng-acme", "proj-widget"]
+    assert em.literal_mentions("Java  service", catalog) == ["proj-widget"]  # spacing and case ignored
+    # A name inside a longer word is not a mention, and a skill nobody names has no rows.
+    assert em.literal_mentions("Post", catalog) == [] and em.literal_mentions("Wid", catalog) == []
+    assert em.literal_mentions("Kubernetes", catalog) == [] and em.literal_mentions("  ", catalog) == []
+    assert "named_in" in json.loads(em.user_prompt(["Kubernetes"], catalog))
+    assert json.loads(em.user_prompt(["Kubernetes"], catalog))["named_in"] == {}
+    # Punctuation in a name is matched as written.
+    special = _catalog(projects=[{**CATALOG["projects"][0], "evidence": "C++ and Node.js tools."}])
+    assert em.literal_mentions("C++", special) == ["proj-widget"] and em.literal_mentions("node.js", special) == ["proj-widget"]
+    assert em.literal_mentions("C", special) == [] and em.literal_mentions("Node", special) == ["proj-widget"]
 
 
 def test_quote_in_evidence_ignores_case_and_spacing_only():
@@ -461,7 +491,7 @@ def test_mappings_cached_before_the_quote_rule_are_not_reused(tmp_path, monkeypa
     with monkeypatch.context() as earlier:
         earlier.setattr(em, "MAPPING_VERSION", em.MAPPING_VERSION - 1)
         older = em.mapping_key("Python", fingerprint)
-    assert em.MAPPING_VERSION >= 2 and older != current
+    assert em.MAPPING_VERSION >= 3 and older != current
 
     cache.write_text(json.dumps({older: {"skill": "python", "rows": cite(PYTHON_ACME)}}), encoding="utf-8")
     assert em.pending_skills(["Python"], catalog, cache_path=cache) == ["Python"]
@@ -507,12 +537,92 @@ def test_default_llm_call_goes_through_the_shared_json_helper(tmp_path, capsys):
     assert len(client.requests) == 1
     request = client.requests[0]
     assert request["system"] == em.SYSTEM_PROMPT and request["model"] == "grok-4.7"
-    assert request["max_tokens"] == em.MAX_TOKENS == 12000
-    assert request["thinking"] == {"type": "disabled"}
+    assert request["max_tokens"] == em.MAX_TOKENS == 20000
+    # The model reasons, at a bounded effort. "thinking" is never sent: some models reject "disabled".
+    assert "thinking" not in request and request["output_config"] == {"effort": em.EFFORT}
+    assert em.EFFORT == "low"
     assert json.loads(request["messages"][0]["content"])["skills"] == ["Python"]
     assert result.llm_calls == 1 and result.cost_usd > 0
     assert result.mappings[0].quotes == {"eng-globex": "Python admin tools"}
     assert f"[llm {em.STEP}]" in capsys.readouterr().out
+
+
+def test_default_llm_call_builds_a_client_with_the_long_timeout(tmp_path, monkeypatch):
+    from job_tracker.pipeline import llm_provider
+
+    made: list[dict] = []
+    client = _Client({"Python": {"rows": [], "no_evidence": ""}})
+
+    def fake_client(**kwargs):
+        made.append(kwargs)
+        return client
+
+    monkeypatch.setattr(llm_provider, "client", fake_client)
+    em.map_skills(["Python"], _catalog(), model="grok-4.7", cache_path=tmp_path / "map.json")
+    assert len(client.requests) == 1
+    assert [kwargs["timeout_s"] for kwargs in made] == [em.CALL_TIMEOUT_S] and em.CALL_TIMEOUT_S == 600.0
+
+
+class _FailingClient:
+    def __init__(self, error):
+        self.error = error
+        self.messages = self
+
+    def create(self, **kwargs):
+        raise self.error
+
+
+def _rejected_request():
+    import anthropic
+    import httpx2
+
+    response = httpx2.Response(400, request=httpx2.Request("POST", "https://api.example.test/v1/messages"))
+    return anthropic.BadRequestError("thinking.type.disabled is not supported", response=response, body=None)
+
+
+@pytest.mark.parametrize(
+    "client",
+    [
+        _FailingClient(_rejected_request()),
+        _FailingClient(LLMApplyError("daily cap reached")),
+        _Client("not an object"),
+    ],
+    ids=["request rejected", "provider error", "reply is not a JSON object"],
+)
+def test_a_failed_mapping_call_is_one_named_error(tmp_path, client):
+    cache = tmp_path / "map.json"
+    with pytest.raises(em.MappingError, match="the mapping call on grok-4.7 failed: "):
+        em.map_skills(["Python"], _catalog(), model="grok-4.7", client=client, cache_path=cache)
+    assert not cache.exists(), "nothing is cached for a call that failed"
+
+
+def test_skills_go_to_the_model_in_groups(tmp_path):
+    catalog = _catalog()
+    skills = [f"Skill {n}" for n in range(em.SKILLS_PER_CALL * 2 + 1)]
+    llm = FakeLLM({s: {"rows": [], "no_evidence": ""} for s in skills}, cost=0.01)
+    result = em.map_skills(skills, catalog, call_llm=llm, cache_path=tmp_path / "map.json")
+    sent = [call[1]["skills"] for call in llm.calls]
+    assert [len(group) for group in sent] == [em.SKILLS_PER_CALL, em.SKILLS_PER_CALL, 1]
+    assert [s for group in sent for s in group] == skills, "every skill once, order kept"
+    assert result.llm_calls == 3 and result.cost_usd == pytest.approx(0.03)
+    assert [m.skill for m in result.mappings] == skills
+
+
+def test_groups_already_mapped_are_kept_when_a_later_call_fails(tmp_path):
+    catalog = _catalog()
+    cache = tmp_path / "map.json"
+    skills = [f"Skill {n}" for n in range(em.SKILLS_PER_CALL + 2)]
+
+    class FailsOnSecondCall(FakeLLM):
+        def __call__(self, system, user):
+            if self.calls:
+                raise em.MappingError("the mapping call failed")
+            return super().__call__(system, user)
+
+    llm = FailsOnSecondCall({s: {"rows": [], "no_evidence": ""} for s in skills})
+    with pytest.raises(em.MappingError):
+        em.map_skills(skills, catalog, call_llm=llm, cache_path=cache)
+    assert em.pending_skills(skills, catalog, cache_path=cache) == skills[em.SKILLS_PER_CALL :]
 
 
 def test_predicted_cost():
@@ -521,6 +631,12 @@ def test_predicted_cost():
     one = em.predicted_cost(["Python"], catalog, model="grok-4.7")
     assert one is not None and one > 0
     assert em.predicted_cost(["Python"], catalog) is None or em.predicted_cost(["Python"], catalog) > 0
+    # One estimate per call: a second group costs about as much again.
+    full = [f"Skill {n}" for n in range(em.SKILLS_PER_CALL)]
+    one_call = em.predicted_cost(full, catalog, model="grok-4.7")
+    two_calls = em.predicted_cost([*full, "One more"], catalog, model="grok-4.7")
+    assert two_calls > one_call * 1.5
+    assert em.predicted_cost(["Python"], catalog, model="a-model-with-no-price") is None
 
 
 # --- a lead's skills ---------------------------------------------------------
