@@ -14,6 +14,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from job_tracker.pipeline.card_patch import spawn_card_refresh
 from job_tracker.pipeline.store import DEFAULT_DB_PATH, connect, mark_package_sent
 
 
@@ -36,13 +37,15 @@ def main(argv: list[str] | None = None) -> int:
     conn = connect(args.db)
     try:
         result = mark_package_sent(conn, args.key, channel=args.channel)
-        print(f"Marked {result}")
-        return 0
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 1
     finally:
         conn.close()
+    print(f"Marked {result}")
+    # The page moves this one card to Wait now, without waiting for the next cycle.
+    spawn_card_refresh(args.db, args.key)
+    return 0
 
 
 if __name__ == "__main__":

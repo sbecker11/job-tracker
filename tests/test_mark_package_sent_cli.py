@@ -15,6 +15,14 @@ def db(tmp_path, monkeypatch):
     return tmp_path / "leads.db"
 
 
+@pytest.fixture(autouse=True)
+def refreshes(monkeypatch):
+    """Record card-refresh requests instead of starting a background script."""
+    calls: list[tuple] = []
+    monkeypatch.setattr(cli, "spawn_card_refresh", lambda db_path, job_key: calls.append((db_path, job_key)))
+    return calls
+
+
 def _lead(db) -> str:
     conn = connect(db)
     lead = JobLead(
@@ -62,6 +70,23 @@ def test_marking_sent_logs_an_outbound_row_and_starts_the_wait(db, capsys):
     ]
     assert rows[0]["summary"].startswith("Sent résumé package")
     assert _waiting_since(db, key) == rows[0]["occurred_at"]
+
+
+def test_marking_sent_asks_for_that_one_card_to_be_updated(db, refreshes, capsys):
+    key = _lead(db)
+
+    assert cli.main(["--db", str(db), "--key", key, "--channel", "linkedin"]) == 0
+
+    assert refreshes == [(db, key)]
+
+
+def test_a_failed_mark_asks_for_no_card_update(db, refreshes, capsys):
+    _lead(db)
+
+    assert cli.main(["--db", str(db), "--key", "nobody::nothing"]) == 1
+    assert cli.main(["--db", str(db.with_name("missing.db")), "--key", "nobody::nothing"]) == 1
+
+    assert refreshes == []
 
 
 def test_channel_flag_is_stored_on_the_row(db, capsys):

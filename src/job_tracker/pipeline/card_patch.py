@@ -1,11 +1,12 @@
-"""Update one lead's card in pending-actions.json after Apply, Reply sent or decline.
+"""Update one lead's card in pending-actions.json after Apply, Reply sent, Package sent or decline.
 
 A full render takes about forty seconds because it rebuilds every card. A
 status change or a logged reply only moves one lead, so this drops that
 lead's card, rebuilds it for the stage it belongs in now (or leaves it out
 when the lead is closed), and re-ranks the list with the same rules the full
-render uses. Anything it can't place (Send résumé, Decide/apply) falls back
-to a full render.
+render uses. A Send résumé card can be moved once its package is marked sent,
+since that takes it out of the stage (CARD-3). Anything else it can't place
+(a lead still in Send résumé, Decide/apply) falls back to a full render.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from job_tracker.pipeline.pending_workflow import (
     _attach_lead_statuses,
     _attach_senders,
     _duplicate_keys,
+    _human_inbound_conversations,
+    _package_sent_since_ask,
     _send_route_fields,
     _unanswered_inbound,
     annotate_today_order,
@@ -134,23 +137,30 @@ def patch_lead_card(
     """Move one lead's card in `payload`. Returns "removed", "clarify" or "wait".
 
     Raises NeedsFullRender when the lead belongs in Send résumé or Decide/apply.
+    A Send résumé card whose package has been marked sent since the latest
+    résumé ask has left that stage, so it is placed like any other card.
     """
     now = now or datetime.now().astimezone()
     row = conn.execute(
         "SELECT status, deleted_at, awaiting_response_since FROM job_leads WHERE normalized_key = ?",
         (job_key,),
     ).fetchone()
-    if row is not None and not row["deleted_at"] and (row["status"] or "") not in CLOSED_STATUSES:
+    active = row is not None and not row["deleted_at"] and (row["status"] or "") not in CLOSED_STATUSES
+    convs = list(list_job_conversations(conn, job_key)) if active else []
+    if active:
         cached = next(
             (c for c in iter_active_cards(payload) if (c.get("normalizedKey") or "") == job_key),
             None,
         )
-        if cached and cached.get("stage") not in (None, "clarify", "wait_schedule"):
-            raise NeedsFullRender(f"{job_key} is in {cached.get('stage')}")
+        stage = cached.get("stage") if cached else None
+        left_send_resume = stage == "send_resume" and _package_sent_since_ask(
+            convs, _human_inbound_conversations(convs)
+        )
+        if stage not in (None, "clarify", "wait_schedule") and not left_send_resume:
+            raise NeedsFullRender(f"{job_key} is in {stage}")
     _drop_cards(payload, job_key, message_id)
     result = "removed"
-    if row is not None and not row["deleted_at"] and (row["status"] or "") not in CLOSED_STATUSES:
-        convs = list(list_job_conversations(conn, job_key))
+    if active:
         if _unanswered_inbound(convs) is not None:
             card = _finish(build_one_lead_card(conn, job_key, now=now), conn)
             payload["stages"].setdefault("clarify", []).append(card)
