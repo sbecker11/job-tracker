@@ -1804,12 +1804,17 @@ def add_job_conversation(
         waiting_since: str | None = conversation.occurred_at
     elif awaiting_response is False:
         waiting_since = None
+    elif conversation.direction not in ("outbound", "inbound"):
+        waiting_since = "__unchanged__"
+    elif _newer_conversation_logged(conn, conversation.job_key, conversation.occurred_at, cursor.lastrowid):
+        # A message logged late (an older email found by a later scan, an
+        # older InMail attached when a thread is matched) does not decide
+        # whose turn it is: the newer message already logged does.
+        waiting_since = "__unchanged__"
     elif conversation.direction == "outbound":
         waiting_since = conversation.occurred_at
-    elif conversation.direction == "inbound":
-        waiting_since = None
     else:
-        waiting_since = "__unchanged__"
+        waiting_since = None
 
     if waiting_since != "__unchanged__":
         conn.execute(
@@ -1819,6 +1824,23 @@ def add_job_conversation(
 
     conn.commit()
     return cursor.lastrowid
+
+
+def _newer_conversation_logged(conn: sqlite3.Connection, job_key: str, occurred_at: str | None, own_id: int) -> bool:
+    """Whether the lead already has an inbound or outbound message later than
+    `occurred_at` (the row just inserted, `own_id`, aside)."""
+    when = _parse_iso(occurred_at)
+    if when is None:
+        return False
+    for (other,) in conn.execute(
+        "SELECT occurred_at FROM job_conversations WHERE job_key = ? AND id != ? "
+        "AND direction IN ('inbound', 'outbound')",
+        (job_key, own_id),
+    ):
+        other_when = _parse_iso(other)
+        if other_when is not None and other_when > when:
+            return True
+    return False
 
 
 _DUPLICATE_INBOUND_SIMILARITY = 0.85

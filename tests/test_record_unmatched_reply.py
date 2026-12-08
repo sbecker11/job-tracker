@@ -115,3 +115,32 @@ def test_a_reply_resolves_every_earlier_message_on_the_same_linkedin_thread(tmp_
     ]
     assert directions == ["inbound", "inbound", "outbound"]
     conn.close()
+
+
+def test_an_older_message_logged_late_keeps_the_wait_clock(tmp_path: Path):
+    from job_tracker.pipeline.models import JobConversation, JobLead
+    from job_tracker.pipeline.store import add_job_conversation, upsert_lead
+
+    conn = connect(tmp_path / "leads.db")
+    lead = JobLead(company="Acme", title="Engineer", source_message_id="m1", source_label="linkedin_message")
+    upsert_lead(conn, lead)
+
+    def log(direction: str, when: str, mid: str) -> str | None:
+        add_job_conversation(
+            conn,
+            JobConversation(job_key=lead.normalized_key, message_id=mid, direction=direction,
+                            summary=mid, body_text=mid, occurred_at=when),
+        )
+        return conn.execute(
+            "SELECT awaiting_response_since FROM job_leads WHERE normalized_key = ?", (lead.normalized_key,)
+        ).fetchone()[0]
+
+    assert log("inbound", "2026-12-03T17:00:00+00:00", "pitch") is None
+    assert log("outbound", "2026-12-08T19:39:54+00:00", "reply") == "2026-12-08T19:39:54+00:00"
+    # Their older InMail, attached after the reply, does not make it Shawn's turn.
+    assert log("inbound", "2026-12-06T15:11:49+00:00", "nudge") == "2026-12-08T19:39:54+00:00"
+    # An older outbound logged late does not move the clock back either.
+    assert log("outbound", "2026-12-05T09:00:00+00:00", "old-note") == "2026-12-08T19:39:54+00:00"
+    # A newer inbound does: it is Shawn's turn again.
+    assert log("inbound", "2026-12-09T10:00:00+00:00", "answer") is None
+    conn.close()
