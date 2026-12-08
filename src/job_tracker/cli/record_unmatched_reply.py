@@ -22,7 +22,9 @@ from job_tracker.pipeline.store import (
     DEFAULT_DB_PATH,
     add_job_conversation,
     append_lead_note,
+    _parse_iso,
     connect,
+    find_unmatched_conversation_rows,
     get_job,
     get_unmatched_message,
     resolve_unmatched_message,
@@ -34,6 +36,33 @@ from job_tracker.pipeline.store import (
 def stub_lead_names(contact_name: str, company: str = "", title: str = "") -> tuple[str, str]:
     company = company.strip() or f"End-client TBD via {contact_name.strip() or 'LinkedIn recruiter'}"
     return company, (title.strip() or "Role TBD")
+
+
+def _resolve_rest_of_conversation(
+    conn, row, job_key: str, when: str, *, name: str, email: str, phone: str
+) -> int:
+    """Resolve the other open messages in `row`'s conversation (same LinkedIn
+    conversation link, or the same email read twice) that arrived before the
+    reply, so one reply answers every card on that thread (MAT-6). A message
+    that arrived after the reply is left open: it is the recruiter's turn
+    again. Returns how many were resolved."""
+    sent = _parse_iso(when)
+    resolved = 0
+    for other in find_unmatched_conversation_rows(conn, row):
+        detected = _parse_iso(other["detected_at"])
+        if sent is not None and detected is not None and detected > sent:
+            continue
+        resolve_unmatched_message(
+            conn, other["message_id"], job_key, contact_name=name, contact_email=email, contact_phone=phone
+        )
+        conn.execute(
+            "UPDATE unmatched_messages SET resolved_job_key = ?, resolved_at = ? "
+            "WHERE superseded_by = ? AND resolved_at IS NULL",
+            (job_key, utc_now_iso(), other["message_id"]),
+        )
+        conn.commit()
+        resolved += 1
+    return resolved
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -121,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
                 conn.commit()
 
         when = args.sent_at.strip() or utc_now_iso()
+        _resolve_rest_of_conversation(conn, row, job_key, when, name=name, email=sig.email, phone=sig.phone)
         add_job_conversation(
             conn,
             JobConversation(
