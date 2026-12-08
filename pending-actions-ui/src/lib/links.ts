@@ -73,9 +73,17 @@ export function revealFolderUrl(folderPath?: string): string | null {
 
 /** Export + open this lead's job_conversations ODT via the local API.
  * Cursor's embedded browser cannot launch viewcomms:// ("no application set"). */
-export function viewCommunicationsUrl(company?: string, title?: string): string | null {
+/** `normalizedKey` is the lead's stored key. Send it when the card has it: a
+ * lead first stored under a placeholder company or title keeps that key, so
+ * the API cannot find it from today's company and title alone. */
+export function viewCommunicationsUrl(
+  company?: string,
+  title?: string,
+  normalizedKey?: string,
+): string | null {
   if (!company?.trim() || !title?.trim()) return null
-  return `/api/view-comms?company=${encodeURIComponent(company)}&title=${encodeURIComponent(title)}`
+  const key = normalizedKey?.trim() ? `&key=${encodeURIComponent(normalizedKey.trim())}` : ''
+  return `/api/view-comms?company=${encodeURIComponent(company)}&title=${encodeURIComponent(title)}${key}`
 }
 
 /**

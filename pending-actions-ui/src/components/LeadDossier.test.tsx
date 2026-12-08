@@ -184,7 +184,7 @@ describe('LeadDossier', () => {
   it('links to the full history export for the lead', async () => {
     const { host } = await dossier({ company: 'Acme & Sons', title: 'Data Engineer' })
     expect(button(host, 'Full history').getAttribute('href')).toBe(
-      '/api/view-comms?company=Acme%20%26%20Sons&title=Data%20Engineer',
+      '/api/view-comms?company=Acme%20%26%20Sons&title=Data%20Engineer&key=acme%3A%3Adata%20engineer',
     )
   })
 

@@ -263,9 +263,9 @@ describe('DecideApplyStage', () => {
     vi.stubGlobal('fetch', fetchMock)
     const { host } = await mount(<DecideApplyStage data={FULL} />)
     const history = button(rowFor(host, 'acme::data engineer'), 'History')
-    expect(history.getAttribute('href')).toBe('/api/view-comms?company=Acme&title=Data%20Engineer')
+    expect(history.getAttribute('href')).toBe('/api/view-comms?company=Acme&title=Data%20Engineer&key=acme%3A%3Adata%20engineer')
     await click(history)
-    expect(fetchMock).toHaveBeenCalledWith('/api/view-comms?company=Acme&title=Data%20Engineer', { cache: 'no-store' })
+    expect(fetchMock).toHaveBeenCalledWith('/api/view-comms?company=Acme&title=Data%20Engineer&key=acme%3A%3Adata%20engineer', { cache: 'no-store' })
   })
 
   it('has no History link for a lead with no company or title', async () => {

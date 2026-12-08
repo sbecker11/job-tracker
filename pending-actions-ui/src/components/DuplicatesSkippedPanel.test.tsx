@@ -168,7 +168,7 @@ describe('DuplicatesSkippedPanel', () => {
 
     const history = button(staffco, 'History (2)')
     expect(history.getAttribute('href')).toBe(
-      '/api/view-comms?company=StaffCo&title=Staff%20Engineer%20(client)',
+      '/api/view-comms?company=StaffCo&title=Staff%20Engineer%20(client)&key=staffco%3A%3Astaff%20engineer',
     )
     expect(history.title).toBe('Export and open full communications ODT (2 messages)')
     expect(button(rowFor(host, 'talentry::staff engineer'), 'History (1)').title).toBe(
@@ -185,7 +185,7 @@ describe('DuplicatesSkippedPanel', () => {
     const { host } = await mount(<DuplicatesSkippedPanel leads={ALL} />)
     await click(button(host, 'History (1)'))
     expect(fetchMock).toHaveBeenCalledWith(
-      '/api/view-comms?company=Talentry&title=Staff%20Software%20Engineer',
+      '/api/view-comms?company=Talentry&title=Staff%20Software%20Engineer&key=talentry%3A%3Astaff%20engineer',
       { cache: 'no-store' },
     )
   })

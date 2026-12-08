@@ -689,6 +689,15 @@ def get_job(conn: sqlite3.Connection, company: str, title: str) -> sqlite3.Row |
     ).fetchone()
 
 
+def get_job_by_key(conn: sqlite3.Connection, normalized_key: str) -> sqlite3.Row | None:
+    """Lookup by the stored ``normalized_key``. Use this when the caller has
+    the key: a lead stored under a placeholder company or title keeps that
+    key after the names are filled in, so ``get_job`` cannot find it."""
+    return conn.execute(
+        "SELECT * FROM job_leads WHERE normalized_key = ?", (normalized_key,)
+    ).fetchone()
+
+
 def get_sibling_titles(conn: sqlite3.Connection, company: str, *, exclude_title: str | None = None) -> list[str]:
     """All distinct titles already tracked for this company (any status).
     Still useful for UI labels / sibling awareness; package folder layout

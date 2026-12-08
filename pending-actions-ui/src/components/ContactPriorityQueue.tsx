@@ -647,7 +647,7 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
               <div className="priority-actions">
                 {panelFirst && manageButton}
                 {item.company && item.title ? (
-                  <HistoryLink company={item.company} title={item.title} />
+                  <HistoryLink company={item.company} title={item.title} normalizedKey={item.normalizedKey} />
                 ) : null}
                 {((item.stage === 'clarify' && !replyInPanel) || item.stage === 'send_resume') && (
                   <button

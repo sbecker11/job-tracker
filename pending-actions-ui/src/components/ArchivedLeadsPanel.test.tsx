@@ -190,7 +190,7 @@ describe('ArchivedLeadsPanel', () => {
   it('offers the message history with its count, or says there are no messages', async () => {
     const { host } = await mount(<ArchivedLeadsPanel leads={ALL} />)
     const two = button(rowFor(host, 'umbrella::analyst'), 'History (2)')
-    expect(two.getAttribute('href')).toBe('/api/view-comms?company=Umbrella&title=Analyst')
+    expect(two.getAttribute('href')).toBe('/api/view-comms?company=Umbrella&title=Analyst&key=umbrella%3A%3Aanalyst')
     expect(two.title).toBe('Export and open full communications ODT (2 messages)')
     expect(button(rowFor(host, 'vandelay::importer'), 'History (1)').title).toBe(
       'Export and open full communications ODT (1 message)',
@@ -206,7 +206,7 @@ describe('ArchivedLeadsPanel', () => {
     const { host } = await mount(<ArchivedLeadsPanel leads={[UMBRELLA]} />)
     await click(button(host, 'History (2)'))
     expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(fetchMock).toHaveBeenCalledWith('/api/view-comms?company=Umbrella&title=Analyst', { cache: 'no-store' })
+    expect(fetchMock).toHaveBeenCalledWith('/api/view-comms?company=Umbrella&title=Analyst&key=umbrella%3A%3Aanalyst', { cache: 'no-store' })
     expect(host.querySelector('.find-mail-error')).toBeNull()
   })
 

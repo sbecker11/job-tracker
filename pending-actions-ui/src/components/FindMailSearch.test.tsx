@@ -114,7 +114,7 @@ describe('FindMailSearch', () => {
     expect(db.querySelector('.find-mail-path')!.textContent).toBe('~/Desktop/Resumes/2026/Acme/Data_Engineer')
     expect(db.querySelector('.find-mail-meta')!.textContent).toContain('Pat Example')
     expect(button(db, 'Open folder').getAttribute('href')).toBe('smb://mini1.local/Resumes/2026/Acme/Data_Engineer')
-    expect(button(db, 'History').getAttribute('href')).toBe('/api/view-comms?company=Acme&title=Data%20Engineer')
+    expect(button(db, 'History').getAttribute('href')).toBe('/api/view-comms?company=Acme&title=Data%20Engineer&key=acme%3A%3Adata%20engineer')
     expect(db.textContent).not.toContain('Open in Hostinger')
   })
 
