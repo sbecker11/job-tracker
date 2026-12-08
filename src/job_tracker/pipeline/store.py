@@ -2576,7 +2576,9 @@ def is_communication_seen(conn: sqlite3.Connection, message_id: str) -> bool:
 # message-reply notification. Stable across every notification about one
 # conversation, unlike the email thread id (each notification is its own
 # email thread) or the From address (a shared relay).
-_LINKEDIN_THREAD_RE = re.compile(r"linkedin\.com/messaging/thread/([A-Za-z0-9_\-=%]+)")
+# LinkedIn's notification emails link through ``linkedin.com/comm/messaging/...``;
+# links copied from the site have no ``comm/``. Both name the same conversation.
+_LINKEDIN_THREAD_RE = re.compile(r"linkedin\.com/(?:comm/)?messaging/thread/([A-Za-z0-9_\-=%]+)")
 
 # The Gmail-API and IMAP readers both ingest the same notification under
 # different ids (hex vs imap:<Message-ID>), and detected_at is scan time, so
@@ -2585,9 +2587,16 @@ _SAME_EMAIL_WINDOW = timedelta(hours=3)
 
 
 def linkedin_thread_key(text: str) -> str:
-    """The LinkedIn conversation id named in `text`, or '' if none."""
-    m = _LINKEDIN_THREAD_RE.search(text or "")
-    return m.group(1) if m else ""
+    """The LinkedIn conversation id named in `text`, or '' if none.
+
+    A notification's message preview can cut its first link short
+    ("…thread/2-MzdkOTEx…"); when a later link in the text is the same id in
+    full, that full id is returned."""
+    ids = _LINKEDIN_THREAD_RE.findall(text or "")
+    if not ids:
+        return ""
+    first = ids[0]
+    return max((i for i in ids if i.startswith(first)), key=len)
 
 
 def _normalized_subject(subject: str) -> str:
@@ -2639,7 +2648,7 @@ def linkedin_thread_holders(conn: sqlite3.Connection, thread_key: str = "") -> d
     conversation id: a logged conversation or a resolved unmatched message
     whose text carries the link. `thread_key` limits the scan to that one
     conversation. Deleted leads never count."""
-    pattern = f"%linkedin.com/messaging/thread/{thread_key}%"
+    pattern = f"%linkedin.com/%messaging/thread/{thread_key}%"
     holders: dict[str, set[str]] = {}
     for sql in (
         "SELECT job_key, body_text FROM job_conversations WHERE body_text LIKE ?",
