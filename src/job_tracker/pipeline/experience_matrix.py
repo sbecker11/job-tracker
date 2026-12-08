@@ -33,7 +33,7 @@ from typing import Any
 from xml.sax.saxutils import escape
 
 from job_tracker.pipeline.required_skills import canonical_skill
-from job_tracker.pipeline.skills_analysis import _NO_THINKING, CACHE_DIR, _read, _write
+from job_tracker.pipeline.skills_analysis import CACHE_DIR, _read, _write
 
 CATALOG_ENV = "JOB_TRACKER_EXPERIENCE_CATALOG_PATH"
 _DEFAULT_CATALOG_PARTS = ("workspace-spexture", "skills-experience-matrix", "data", "evidence_catalog.json")
@@ -52,14 +52,27 @@ ROUNDINGS = ("ceil", "round")
 NO_MAPPING_NOTE = "No mapping returned."
 NO_ROWS_NOTE = "No evidence in the catalog."
 MAX_NOTE_CHARS = 300
-MAX_TOKENS = 12000
+# The mapping call lets the model reason before it answers: no `thinking`
+# argument is sent (some models reject "disabled"), and EFFORT bounds the
+# reasoning. MAX_TOKENS covers reasoning plus reply. Fourteen skills in one
+# call at the default effort used up all 20000 on two runs out of three and
+# left no reply, so the skills go in groups of SKILLS_PER_CALL. A call can
+# take longer than the usual 120 s.
+MAX_TOKENS = 20000
+EFFORT = "low"
+SKILLS_PER_CALL = 6
+CALL_TIMEOUT_S = 600.0
 STEP = "experience_matrix_map"
 # Part of every cache key. Bump it when the prompt or the reply shape changes,
 # so mappings made under the old rules are asked for again.
-MAPPING_VERSION = 2
+MAPPING_VERSION = 3
 
 # (system prompt, user prompt) -> (parsed JSON reply, cost in USD or None)
 LLMCall = Callable[[str, str], tuple[dict[str, Any], float | None]]
+
+
+class MappingError(RuntimeError):
+    """The mapping call failed or its reply could not be read."""
 
 
 class CatalogError(ValueError):
@@ -251,29 +264,60 @@ def years_of_experience(months: int, rounding: str = "ceil") -> int:
 
 # --- Mapping skills to catalog rows ------------------------------------------
 
-SYSTEM_PROMPT = f"""You decide which rows of one candidate's evidence catalog support each skill in a list.
+SYSTEM_PROMPT = f"""You decide which rows of one candidate's evidence catalog support each skill in a list. \
+The result is used to count months of experience, so a wrong row overstates the candidate and a missed \
+row understates them. Both are errors.
 
 The input is one JSON object: "catalog" (one row per engagement or project, each with an id, a name, \
-its dates, and evidence text describing what was done and with which tools) and "skills" (the skills to map).
+its dates, and evidence text describing what was done and with which tools), "skills" (the skills to \
+map) and "named_in".
 
-How to work: go through every catalog row for every skill. Do not stop at the first rows that fit. \
-Cite each row whose evidence text
-- names the skill, or
-- names a tool that is unambiguously an instance of the skill (FastAPI or PySpark shows Python; S3 or \
-Lambda shows AWS; React together with Express shows full-stack development), or
-- names the skill by another common name.
+"named_in" comes from a plain text search: for a skill, the ids of the rows whose evidence text \
+contains the skill's name word for word. Cite every one of those rows, quoting the phrase that holds \
+the name, unless the text says the skill was not used there ("not Spring Boot") or the word means \
+something else in that row. The list is only a floor. A row can show a skill without naming it, so \
+the rows outside the list still need the check below.
+
+How to work: take the skills one at a time, and for each skill check every catalog row, from the first \
+to the last. Judge each skill and row pair on its own, by one test: would a careful reader of that \
+row's evidence text alone agree that the work in that row used this skill? Decide the same way every \
+time, whatever the other skills in the list are.
+
+A row passes the test when its evidence text
+- names the skill, or names it by another common name, or
+- names a tool that can only be an instance of the skill (FastAPI or PySpark shows Python; S3, Lambda \
+or Glue shows AWS; LangChain or PyTorch shows AI).
+
+A row fails the test when
+- the tool it names is only similar or neighbouring (Flask is not FastAPI; JavaScript is not TypeScript);
+- the tool belongs to another vendor or platform (BigQuery is Google Cloud, not AWS; Snowflake is not \
+AWS; a skill that names one cloud is not shown by another cloud);
+- the text describes other people or the surroundings and not the candidate's own work (leading \
+"full-stack engineers" is not full-stack development; a client's industry is not a skill);
+- the connection needs facts that are not in the text. A row's name and dates are not evidence.
+
+Broad skills (full-stack development, front end, back end, AI, cloud, DevOps and the like) name a kind \
+of work, not one tool. A row supports one when its evidence text names that kind of work, names one of \
+its recognised branches, or names the concrete tools for every part of it in that same row.
+- AI covers machine learning, NLP, computer vision, embeddings, recommendation systems and LLM \
+applications: a row that shows any of these shows AI.
+- Full-stack development needs a user-facing front end (React, Vue, JSP pages and the like) together \
+with a server side (Express, FastAPI, Spring, a REST service and the like) in the same row: a data \
+pipeline, an API with no user interface, a managed back end with no server code, or a single static \
+page does not show it.
+
+A skill that joins two things (TypeScript server frameworks, Python web APIs) needs the text to show \
+them together. A row that names TypeScript and separately names Express does not say the server was \
+written in TypeScript: leave it out and say so in "no_evidence".
 
 Rules:
 - Cite only ids that appear in the catalog. Never invent an id.
-- A row supports a skill only when its evidence text shows that skill was actually used in that row. \
-A row's name or dates are not evidence.
 - Every cited row needs a "quote": the shortest phrase from that row's evidence text that shows the \
 skill (a few words, 12 at most), copied exactly, character for character. Do not paraphrase it, do not \
-shorten it with "...", and do not join words from separate places. A quote that is not found in that \
-row's evidence text is thrown away together with the row.
+shorten it with "...", and do not join words from separate places. Someone reading only the quote and \
+the skill should see why the row counts. A quote that is not found in that row's evidence text is \
+thrown away together with the row.
 - A row with no phrase to quote must be left out.
-- Be conservative about what counts. A related or neighbouring tool does not count when it is merely \
-similar (Flask is not FastAPI; JavaScript is not TypeScript), and neither does general background.
 - For each skill also give "no_evidence": a short note (max 25 words) naming the part of the skill \
 that the catalog does not support. Use an empty string when the catalog supports the skill fully.
 
@@ -316,15 +360,29 @@ def mapping_key(skill: str, fingerprint: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 
+def _fold(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip().casefold()
+
+
+def literal_mentions(skill: str, catalog: Catalog) -> list[str]:
+    """Ids of the rows whose evidence text contains the skill's name as whole
+    words, case ignored ("Java" is not found in "JavaScript", nor "C" in
+    "C++" or "C#"). A text search,
+    so the same rows every run; the model is told to cite them unless the text
+    says the skill was not used."""
+    name = _fold(skill)
+    if not name:
+        return []
+    found = re.compile(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9+#])")
+    return [row.id for row in catalog.rows if found.search(_fold(row.evidence))]
+
+
 def user_prompt(skills: list[str], catalog: Catalog) -> str:
     rows = [
         {"id": r.id, "name": r.name, "kind": r.kind, "dates": r.dates, "evidence": r.evidence} for r in catalog.rows
     ]
-    return json.dumps({"catalog": rows, "skills": skills}, ensure_ascii=False, indent=1)
-
-
-def _fold(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip().casefold()
+    named = {skill: ids for skill in skills if (ids := literal_mentions(skill, catalog))}
+    return json.dumps({"catalog": rows, "skills": skills, "named_in": named}, ensure_ascii=False, indent=1)
 
 
 def quote_in_evidence(quote: Any, row: EvidenceRow) -> bool:
@@ -391,29 +449,47 @@ def pending_skills(skills: Iterable[str], catalog: Catalog, *, cache_path: Path 
     return [s for s in wanted if s not in cached]
 
 
+def _groups(skills: list[str]) -> list[list[str]]:
+    """The skills of one call each: SKILLS_PER_CALL at a time, order kept."""
+    return [skills[i : i + SKILLS_PER_CALL] for i in range(0, len(skills), SKILLS_PER_CALL)]
+
+
 def predicted_cost(pending: list[str], catalog: Catalog, *, model: str | None = None) -> float | None:
-    """Pre-call estimate for mapping `pending`; 0 when nothing needs mapping."""
+    """Pre-call estimate for mapping `pending`, summed over its calls; 0 when
+    nothing needs mapping, None when the model has no known price."""
     from job_tracker.pipeline.llm_apply import DEFAULT_MODEL, _predicted_call_cost
 
-    if not pending:
-        return 0.0
-    user = user_prompt(pending, catalog)
-    return _predicted_call_cost(model or DEFAULT_MODEL, SYSTEM_PROMPT, user, max_tokens=MAX_TOKENS)[0]
+    costs = [
+        _predicted_call_cost(model or DEFAULT_MODEL, SYSTEM_PROMPT, user_prompt(group, catalog), max_tokens=MAX_TOKENS)[0]
+        for group in _groups(pending)
+    ]
+    return None if None in costs else float(sum(costs))
 
 
 def _default_llm_call(model: str | None, client: Any) -> LLMCall:
-    from job_tracker.pipeline.llm_apply import DEFAULT_MODEL, _call_and_parse_json
+    """The real mapping call. Any failure of the call or of reading its reply
+    (a rejected request, a timeout, a reply that is not JSON) is raised as
+    MappingError, so the script can report it in one line."""
+    import anthropic
+
+    from job_tracker.pipeline import llm_provider
+    from job_tracker.pipeline.llm_apply import DEFAULT_MODEL, LLMApplyError, _call_and_parse_json
+
+    name = model or DEFAULT_MODEL
 
     def call(system: str, user: str) -> tuple[dict[str, Any], float | None]:
-        data, calls = _call_and_parse_json(
-            system,
-            user,
-            model=model or DEFAULT_MODEL,
-            client=client,
-            max_tokens=MAX_TOKENS,
-            step=STEP,
-            thinking=_NO_THINKING,
-        )
+        try:
+            data, calls = _call_and_parse_json(
+                system,
+                user,
+                model=name,
+                client=client or llm_provider.client(timeout_s=CALL_TIMEOUT_S, error_cls=LLMApplyError),
+                max_tokens=MAX_TOKENS,
+                step=STEP,
+                effort=EFFORT,
+            )
+        except (LLMApplyError, llm_provider.LLMProviderError, anthropic.APIError, json.JSONDecodeError) as exc:
+            raise MappingError(f"the mapping call on {name} failed: {exc}") from exc
         costs = [c.cost_usd for c in calls if c.cost_usd is not None]
         return data, (sum(costs) if costs else None)
 
@@ -431,9 +507,11 @@ def map_skills(
 ) -> MappingResult:
     """Supporting catalog rows for each skill, in the caller's order.
 
-    Cached skills are answered from disk. The rest go to the model in ONE
-    call; when every skill is cached no call is made. Pass `call_llm` to
-    replace the model call (tests do)."""
+    Cached skills are answered from disk. The rest go to the model
+    SKILLS_PER_CALL at a time; when every skill is cached no call is made.
+    The cache is written after each call, so the skills already mapped are
+    kept when a later call fails. Pass `call_llm` to replace the model call
+    (tests do)."""
     path = cache_path or MAP_CACHE
     wanted = unique_skills(skills)
     cache = _read(path)
@@ -441,12 +519,12 @@ def map_skills(
     found = _cached_mappings(wanted, catalog, cache)
     pending = [s for s in wanted if s not in found]
     result = MappingResult(mappings=[])
-    if pending:
-        call = call_llm or _default_llm_call(model, client)
-        data, cost = call(SYSTEM_PROMPT, user_prompt(pending, catalog))
-        result.llm_calls = 1
-        result.cost_usd = cost or 0.0
-        for mapping in validate_mapping(data, pending, catalog):
+    call = call_llm or _default_llm_call(model, client)
+    for group in _groups(pending):
+        data, cost = call(SYSTEM_PROMPT, user_prompt(group, catalog))
+        result.llm_calls += 1
+        result.cost_usd += cost or 0.0
+        for mapping in validate_mapping(data, group, catalog):
             found[mapping.skill] = mapping
             # A skill the reply left out is not cached: the next run asks again.
             if mapping.mapped:

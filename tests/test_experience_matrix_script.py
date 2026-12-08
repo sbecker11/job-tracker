@@ -293,6 +293,22 @@ def test_missing_or_foreign_database(box, tmp_path, capsys):
     assert "no such table" in capsys.readouterr().err
 
 
+def test_a_failed_mapping_call_is_reported_in_one_line(box, monkeypatch, capsys):
+    def failing(model, client):
+        def call(system, user):
+            raise em.MappingError("the mapping call on some-model failed: request rejected")
+
+        return call
+
+    monkeypatch.setattr(em, "_default_llm_call", failing)
+    assert script.main(["--lead", KEY, *box.args]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.strip() == (
+        "Error: the mapping call on some-model failed: request rejected. Nothing was written."
+    )
+    assert "Traceback" not in captured.err and not box.default_out.exists()
+
+
 def test_missing_or_malformed_catalog(box, capsys):
     box.catalog.write_text('{"engagements": "none"}', encoding="utf-8")
     assert script.main(["--lead", KEY, *box.args]) == 1

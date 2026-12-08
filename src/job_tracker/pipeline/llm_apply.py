@@ -337,12 +337,17 @@ def _call(
     max_tokens: int = 4096,
     step: str = "call",
     thinking: dict | None = None,
+    effort: str | None = None,
 ) -> tuple[str, CallMetrics]:
+    """One call. `thinking` and `effort` are sent only when given: `effort`
+    ("low" to "max") is how much the model reasons before it answers."""
     client = client or _client()
     pred_cost, est_in, est_out = _predicted_call_cost(model, system, user, max_tokens=max_tokens)
     _print_llm_call_pred(step, pred_cost, est_in, est_out)
     start = time.monotonic()
-    extra = {"thinking": thinking} if thinking is not None else {}
+    extra: dict = {"thinking": thinking} if thinking is not None else {}
+    if effort is not None:
+        extra["output_config"] = {"effort": effort}
     response = client.messages.create(
         model=model,
         max_tokens=max_tokens,
@@ -380,6 +385,7 @@ def _call_and_parse_json(
     max_tokens: int = 4096,
     step: str = "call",
     thinking: dict | None = None,
+    effort: str | None = None,
 ) -> tuple[dict, list[CallMetrics]]:
     """Call the model and parse its JSON response, with one repair retry if the
     first response isn't valid JSON (observed failure mode: an unescaped quote
@@ -388,7 +394,7 @@ def _call_and_parse_json(
     a repair retry was needed)."""
     client = client or _client()
     raw, metrics = _call(
-        system, user, model=model, client=client, max_tokens=max_tokens, step=step, thinking=thinking
+        system, user, model=model, client=client, max_tokens=max_tokens, step=step, thinking=thinking, effort=effort
     )
     if not raw.strip():
         # Nothing to repair: the output budget went to thinking before any text.
@@ -405,6 +411,7 @@ def _call_and_parse_json(
             max_tokens=max_tokens,
             step=f"{step}_json_repair",
             thinking=thinking,
+            effort=effort,
         )
         return _parse_json_object(repaired), [metrics, repair_metrics]
 
