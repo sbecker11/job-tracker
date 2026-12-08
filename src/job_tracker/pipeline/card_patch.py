@@ -33,6 +33,7 @@ from job_tracker.pipeline.pending_workflow import (
     build_wait_item,
     direct_outreach_keys,
     draft_wait_followup_message,
+    lower_priority_check,
 )
 from job_tracker.pipeline.store import DEFAULT_DB_PATH, list_job_conversations
 
@@ -114,6 +115,7 @@ def _rerank(payload: dict, conn) -> None:
         wait_schedule=stages.get("waitSchedule") or [],
         decide_apply={k: v for k, v in decide.items() if isinstance(v, list)} if isinstance(decide, dict) else {},
         direct_keys=direct_outreach_keys(conn),
+        lower_priority=lower_priority_check(conn),
     )
     counts = {
         "clarify": len(stages.get("clarify") or []),

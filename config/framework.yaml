@@ -419,3 +419,19 @@ thresholds:
   # Days since awaiting_response_since before Contact priority prompts a
   # re-initiate / status-check-in (Wait stage → follow-up due).
   wait_followup_days: 7
+
+# Leads listed last within their group on Pending Actions (REQUIREMENTS CARD-7;
+# Shawn, 2026-12-07: data engineering leads). Ordering only: nothing is
+# skipped, no score changes, and the group a card is in stays the same.
+# A lead counts when its title or message subject matches a pattern, or when
+# the required-skills pass (EVAL-13) put its job description in one of the
+# role families.
+lower_priority:
+  role_families:
+    - data
+  title_patterns:
+    - '\bdata\s+(engineer|engineering|architect|platform|infrastructure|warehouse)'
+    - '\betl\b'
+    - '\banalytics\s+engineer'
+    - '\bdatabricks\b'
+    - '\bsnowflake\b'

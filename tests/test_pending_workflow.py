@@ -1070,6 +1070,104 @@ def test_today_order_puts_direct_recruiter_outreach_first_within_its_tier():
     assert order == ["direct", "overdue", "direct-wait"]
 
 
+def test_today_order_puts_lower_priority_cards_last_within_their_tier():
+    from job_tracker.pipeline.pending_workflow import annotate_today_order
+
+    clarify = [
+        {"normalizedKey": "data-direct-answered", "replyDue": True, "matchPct": 95, "theirReply": True},
+        {"normalizedKey": "plain", "replyDue": True, "matchPct": 10},
+        {"normalizedKey": "data-plain", "replyDue": True, "matchPct": 99},
+    ]
+    wait = [{"normalizedKey": "waiting", "followUpDue": False, "waitingDays": 0}]
+    annotate_today_order(
+        clarify=clarify, send_resume=[], wait_schedule=wait, decide_apply={},
+        direct_keys=frozenset({"data-direct-answered"}),
+        lower_priority=lambda item: item["normalizedKey"].startswith("data-"),
+    )
+
+    order = [i["normalizedKey"] for i in sorted([*clarify, *wait], key=lambda i: i["todayRank"])]
+    # Last in its own tier, however strong; still ahead of the next tier.
+    assert order == ["plain", "data-direct-answered", "data-plain", "waiting"]
+    assert len({i["todayTier"] for i in clarify}) == 1
+    assert [i["lowerPriority"] for i in clarify] == [True, False, True]
+    assert wait[0]["lowerPriority"] is False
+
+
+def test_today_order_without_a_lower_priority_rule_lowers_nothing():
+    from job_tracker.pipeline.pending_workflow import annotate_today_order
+
+    clarify = [
+        {"normalizedKey": "a", "title": "Senior Data Engineer", "replyDue": True, "matchPct": 90},
+        {"normalizedKey": "b", "title": "Software Engineer", "replyDue": True, "matchPct": 10},
+    ]
+    annotate_today_order(clarify=clarify, send_resume=[], wait_schedule=[], decide_apply={})
+
+    assert [i["normalizedKey"] for i in sorted(clarify, key=lambda i: i["todayRank"])] == ["a", "b"]
+    assert [i["lowerPriority"] for i in clarify] == [False, False]
+
+
+def _lower_rule(monkeypatch, rule):
+    from job_tracker.pipeline import pending_workflow
+
+    monkeypatch.setattr(pending_workflow, "load_framework", lambda path: {"lower_priority": rule})
+
+
+def test_lower_priority_check_reads_titles_subjects_and_role_families(tmp_path, monkeypatch):
+    from job_tracker.pipeline.pending_workflow import lower_priority_check
+
+    _lower_rule(monkeypatch, {"role_families": ["Data"], "title_patterns": [r"\bdata\s+engineer", r"\bsnowflake\b"]})
+    conn = connect(tmp_path / "leads.db")
+    conn.execute(
+        "INSERT INTO lead_skill_extractions (job_key, input_hash, extracted_at, role_family) VALUES (?, ?, ?, ?)",
+        ("acme::software developer", "h1", "2026-12-01T00:00:00+00:00", "data"),
+    )
+    conn.execute(
+        "INSERT INTO lead_skill_extractions (job_key, input_hash, extracted_at, role_family) VALUES (?, ?, ?, ?)",
+        ("beta::software engineer", "h2", "2026-12-01T00:00:00+00:00", "full_stack"),
+    )
+    check = lower_priority_check(conn)
+
+    assert check({"normalizedKey": "x", "title": "Senior Data Engineer"})
+    assert check({"normalizedKey": "y", "title": "Role TBD", "subject": "Hiring for a SNOWFLAKE contract"})
+    assert check({"normalizedKey": "acme::software developer", "title": "Software Developer"})
+    assert not check({"normalizedKey": "beta::software engineer", "title": "Software Engineer"})
+    assert not check({"title": None, "subject": None})
+
+
+def test_lower_priority_check_with_no_rule_or_a_broken_one_lowers_nothing(tmp_path, monkeypatch):
+    from job_tracker.pipeline import pending_workflow
+    from job_tracker.pipeline.pending_workflow import lower_priority_check
+
+    conn = connect(tmp_path / "leads.db")
+    card = {"normalizedKey": "x", "title": "Senior Data Engineer"}
+
+    _lower_rule(monkeypatch, None)
+    assert not lower_priority_check(conn)(card)
+    _lower_rule(monkeypatch, {"role_families": [], "title_patterns": [" "]})
+    assert not lower_priority_check(conn)(card)
+    _lower_rule(monkeypatch, {"title_patterns": ["("]})  # not a valid pattern
+    assert not lower_priority_check(conn)(card)
+
+    def boom(path):
+        raise OSError("no framework file")
+
+    monkeypatch.setattr(pending_workflow, "load_framework", boom)
+    assert not lower_priority_check(conn)(card)
+
+
+def test_shipped_framework_lowers_data_engineering_titles_only(tmp_path):
+    from job_tracker.pipeline.pending_workflow import lower_priority_check
+
+    check = lower_priority_check(connect(tmp_path / "leads.db"))
+
+    for title in ("Senior Data Engineer", "Data Architect", "ETL Developer", "Analytics Engineer",
+                  "Snowflake Cortex Contract", "Databricks Engineer", "AI Full Stack Data Engineer"):
+        assert check({"title": title}), title
+    for title in ("Senior Software Engineer", "Full Stack Engineer", "Machine Learning Engineer",
+                  "Senior AI Engineer", "Software Engineer, Database Internals"):
+        assert not check({"title": title}), title
+
+
 def test_call_logged_lead_channel_is_sms_not_email():
     from job_tracker.pipeline.pending_workflow import _channel_from_addresses
 

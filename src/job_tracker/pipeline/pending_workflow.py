@@ -2171,6 +2171,42 @@ def direct_outreach_keys(conn) -> frozenset[str]:
     )
 
 
+def _lower_priority_rule() -> tuple[frozenset[str], re.Pattern[str] | None]:
+    """`lower_priority` from config/framework.yaml: role families and one title pattern."""
+    try:
+        rule = load_framework(DEFAULT_FRAMEWORK_PATH).get("lower_priority") or {}
+        families = frozenset(str(f).strip().lower() for f in rule.get("role_families") or [] if str(f).strip())
+        patterns = [str(p) for p in rule.get("title_patterns") or [] if str(p).strip()]
+        return families, re.compile("|".join(f"(?:{p})" for p in patterns), re.I) if patterns else None
+    except Exception:
+        return frozenset(), None
+
+
+def lower_priority_check(conn) -> Callable[[dict], bool]:
+    """Says whether a card ranks last within its tier (CARD-7): its title or
+    subject matches a `lower_priority` pattern, or the required-skills pass
+    put its job description in a `lower_priority` role family."""
+    families, title_re = _lower_priority_rule()
+    keys: frozenset[str] = frozenset()
+    if families:
+        marks = ",".join("?" * len(families))
+        keys = frozenset(
+            r[0]
+            for r in conn.execute(
+                f"SELECT job_key FROM lead_skill_extractions WHERE lower(role_family) IN ({marks})",
+                sorted(families),
+            )
+        )
+
+    def check(item: dict) -> bool:
+        if (item.get("normalizedKey") or "") in keys:
+            return True
+        text = f"{item.get('title') or ''} {item.get('subject') or ''}"
+        return bool(title_re and title_re.search(text))
+
+    return check
+
+
 def annotate_today_order(
     *,
     clarify: list[dict],
@@ -2179,6 +2215,7 @@ def annotate_today_order(
     decide_apply: dict[str, list[dict]],
     dead_days: int = PROBABLY_DEAD_DAYS,
     direct_keys: frozenset[str] = frozenset(),
+    lower_priority: Callable[[dict], bool] | None = None,
 ) -> None:
     """Stamp `todayTier` / `todayLabel` / `todayRank` on every active item so
     the UI's single list reads as "what to do next, in order" across stages.
@@ -2188,8 +2225,9 @@ def annotate_today_order(
     ready for a waiting recruiter (résumé asks first) → recruiter waiting for
     a reply → follow-up due → decide → sent and waiting → decline (dealbreaker) →
     probably dead (silent `dead_days`+ or stale active status). Within a
-    tier, leads in `direct_keys` (direct recruiter outreach) come first,
-    then the better match.
+    tier, cards `lower_priority` says yes to (data engineering leads, Shawn
+    2026-12-07) come after every other card. Then leads in `direct_keys`
+    (direct recruiter outreach) come first, then the better match.
     """
     ranked: list[tuple[tuple, dict]] = []
 
@@ -2200,7 +2238,9 @@ def annotate_today_order(
         # same tier, including a direct-recruiter pitch (CARD-17).
         answered = 0 if item.get("theirReply") else 1
         direct = 0 if item.get("normalizedKey") in direct_keys else 1
-        ranked.append(((tier, answered, direct, *sub), item))
+        lowered = 1 if lower_priority is not None and lower_priority(item) else 0
+        item["lowerPriority"] = bool(lowered)
+        ranked.append(((tier, lowered, answered, direct, *sub), item))
 
     for item in clarify:
         if item.get("dealbreaker"):
@@ -2572,6 +2612,7 @@ def build_workflow_payload(
         wait_schedule=wait_schedule,
         decide_apply=decide_apply,
         direct_keys=direct_outreach_keys(conn),
+        lower_priority=lower_priority_check(conn),
     )
 
     archived_leads = _list_archived_leads(conn, age_days_fn=age_days_fn, now=now)
