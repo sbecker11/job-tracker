@@ -247,6 +247,16 @@ skills:
     weight: 2
   - keyword: "microservices"
     weight: 2
+  # SeniorLink Kinesis ingestion + Kinesis-to-S3 Lambda aggregator; linkage-engine
+  # S3-triggered Lambda pipeline and Athena tables over the S3 archive — added
+  # 2026-12-03 (CLAUDE.md §9 Lambda / Athena note). Athena is single-project,
+  # so it carries weight 1.
+  - keyword: "kinesis"
+    weight: 2
+  - keyword: "\\blambda\\b"
+    weight: 2
+  - keyword: "\\bathena\\b"
+    weight: 1
 
   # Broader / domain signal (weight 1)
   - keyword: "flyway"
