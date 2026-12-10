@@ -42,8 +42,35 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
+import re
+
 from job_tracker.email.models import EmailMessage, ExtractedRole
 from job_tracker.pipeline import store
+
+# Gmail's standard forwarded-message header block:
+#   ---------- Forwarded message ---------
+#   From: Name <email@example.com>
+# Outlook-style fallback: bare "From: Name <email>" line anywhere in the body.
+_FWD_FROM_RE = re.compile(
+    r"(?:[-–—]+\s*Forwarded\s+message\s*[-–—]+.*?\n)?"
+    r"\s*From:\s+.*?<([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,})>",
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
+)
+
+
+def _extract_forwarded_sender(message: "EmailMessage") -> str | None:
+    """Return the original sender's email when `message` is a Fwd: from Shawn."""
+    if not store.is_own_address(message.from_address):
+        return None
+    if not store._FORWARD_SUBJECT_RE.match(message.subject or ""):
+        return None
+    text = message.combined_text or ""
+    m = _FWD_FROM_RE.search(text)
+    if m:
+        addr = m.group(1).strip().lower()
+        if addr and not store.is_own_address(addr):
+            return addr
+    return None
 from job_tracker.pipeline.llm_extract import DEFAULT_MODEL as DEFAULT_LLM_EXTRACT_MODEL
 from job_tracker.pipeline.llm_extract import extract_roles_llm_cached
 from job_tracker.pipeline.pitch_match import find_lead_for_same_pitch, recruiter_name_for_mail
@@ -245,6 +272,22 @@ def match_message_to_job(
                 message,
                 tier="contact_email",
                 reason=f"{other_address!r} already on file as a contact",
+            )
+
+    # Tier 2b: forwarded message from Shawn's personal inbox — extract the
+    # original recruiter's address from the Fwd: body and retry contact match.
+    # Covers the case where a recruiter emailed scbboston@gmail.com and Shawn
+    # manually forwarded it to the pipeline inbox (2026-12-09).
+    fwd_sender = _extract_forwarded_sender(message)
+    if fwd_sender and fwd_sender not in store.GENERIC_RELAY_ADDRESSES:
+        job_key = store.find_job_by_contact_email(conn, fwd_sender)
+        if job_key:
+            return _prefer_named_end_client(
+                conn,
+                job_key,
+                message,
+                tier="contact_email",
+                reason=f"forwarded from {message.from_address!r}; original sender {fwd_sender!r} already on file",
             )
 
     pitch_name = recruiter_name_for_mail(message.subject or "", message.combined_text or "")
