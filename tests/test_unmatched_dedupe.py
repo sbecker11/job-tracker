@@ -221,3 +221,18 @@ def test_dedupe_cli_main_dry_run_prints_summary(tmp_path: Path, capsys):
     c = connect(db)
     assert len(list_unmatched_messages(c)) == 2
     c.close()
+
+
+def test_linkedin_thread_key_reads_notification_links_and_cut_previews():
+    from job_tracker.pipeline.store import linkedin_thread_key
+
+    full = "https://www.linkedin.com/comm/messaging/thread/2-RmFrZVRocmVhZElkMDAx==/?lipi=x"
+    assert linkedin_thread_key(f"Reply {full}") == "2-RmFrZVRocmVhZElkMDAx=="
+    assert linkedin_thread_key("https://www.linkedin.com/messaging/thread/2-abc==/") == "2-abc=="
+    # A message preview cut the first link short; the full link later wins.
+    assert linkedin_thread_key(f"interested…{full[:60]}… more\nReply {full}") == "2-RmFrZVRocmVhZElkMDAx=="
+    # A different conversation later in the text does not replace the first.
+    assert linkedin_thread_key(
+        "https://www.linkedin.com/messaging/thread/2-one/ and https://www.linkedin.com/messaging/thread/2-two/"
+    ) == "2-one"
+    assert linkedin_thread_key("no link here") == ""

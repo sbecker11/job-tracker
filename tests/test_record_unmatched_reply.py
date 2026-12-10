@@ -66,3 +66,52 @@ def test_second_reply_reuses_the_resolved_lead(tmp_path: Path):
     assert conn.execute("SELECT COUNT(*) FROM job_leads").fetchone()[0] == 1
     assert conn.execute("SELECT COUNT(*) FROM job_conversations WHERE direction = 'outbound'").fetchone()[0] == 2
     conn.close()
+
+
+COMM_THREAD = "https://www.linkedin.com/comm/messaging/thread/2-RmFrZVRocmVhZElkMDAx==/?lipi=x"
+
+
+def _park_on_thread(conn, mid: str, subject: str, detected_at: str, *, preview_cut: bool = False) -> None:
+    preview = f"interested…{COMM_THREAD[:60]}\n" if preview_cut else ""
+    conn.execute(
+        "INSERT INTO unmatched_messages (message_id, direction, from_address, subject, body_text, detected_at) "
+        "VALUES (?, 'inbound', 'hit-reply@linkedin.com', ?, ?, ?)",
+        (mid, subject, f"{preview}Hi Shawn, a role for you.\nReply {COMM_THREAD}\nPat Example", detected_at),
+    )
+    conn.commit()
+
+
+def test_a_reply_resolves_every_earlier_message_on_the_same_linkedin_thread(tmp_path: Path):
+    db = tmp_path / "leads.db"
+    conn = connect(db)
+    _park_on_thread(conn, "pitch", "Seeking talent", "2026-12-03T17:13:36+00:00", preview_cut=True)
+    _park_on_thread(conn, "nudge", "Inmail from Pat Example", "2026-12-06T15:11:49+00:00")
+    _park_on_thread(conn, "nudge-gmail", "Inmail from Pat Example", "2026-12-06T15:11:46+00:00")
+    conn.execute("UPDATE unmatched_messages SET superseded_by = 'nudge' WHERE message_id = 'nudge-gmail'")
+    _park_on_thread(conn, "after", "Inmail from Pat Example", "2026-12-09T09:00:00+00:00")
+    conn.commit()
+    conn.close()
+
+    rc = main(
+        [
+            "--db", str(db),
+            "--message-id", "pitch",
+            "--contact-name", "Pat Example",
+            "--text", "Hi Pat, yes, please send the details.\nBest, Shawn",
+            "--sent-at", "2026-12-08T19:39:54+00:00",
+        ]
+    )
+
+    assert rc == 0
+    conn = connect(db)
+    key = conn.execute("SELECT normalized_key FROM job_leads").fetchone()[0]
+    rows = dict(conn.execute("SELECT message_id, resolved_job_key FROM unmatched_messages").fetchall())
+    assert rows == {"pitch": key, "nudge": key, "nudge-gmail": key, "after": None}
+    directions = [
+        r[0]
+        for r in conn.execute(
+            "SELECT direction FROM job_conversations WHERE job_key = ? ORDER BY occurred_at, id", (key,)
+        )
+    ]
+    assert directions == ["inbound", "inbound", "outbound"]
+    conn.close()

@@ -23,14 +23,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from job_tracker.pipeline.cursor_llm import GROK_HIGH_FAST
+from job_tracker.pipeline import llm_provider
 from job_tracker.pipeline.llm_call_log import log_call
 from job_tracker.pipeline.qualifying_reply import greeting_line
 
 logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "2026-11-05.8"
-DEFAULT_REPLY_MODEL = os.environ.get("JOB_TRACKER_REPLY_MODEL", GROK_HIGH_FAST)
+DEFAULT_REPLY_MODEL = os.environ.get("JOB_TRACKER_REPLY_MODEL") or llm_provider.default_model("reply")
 RENDER_BUDGET_S = float(os.environ.get("JOB_TRACKER_REPLY_BUDGET_S", "90"))
 _MAX_WORKERS = 6
 _THREAD_CHARS = 3_000
@@ -151,7 +151,7 @@ class ReplyContext:
 def enabled() -> bool:
     if os.environ.get("JOB_TRACKER_LLM_REPLY", "1").strip() in {"0", "false", "no", "off"}:
         return False
-    return bool(os.environ.get("CURSOR_API_KEY", "").strip())  # pragma: allowlist secret
+    return bool(os.environ.get(llm_provider.key_env(), "").strip())
 
 
 def _profile_text() -> str:

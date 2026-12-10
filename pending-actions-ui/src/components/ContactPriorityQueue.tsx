@@ -3,7 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { ChannelBadge } from './ChannelBadge'
 import { DuplicateBadge } from './DuplicateBadge'
 import type { DeclineReason } from '../types'
-import { LEAD_STATUS_OPTIONS, ManageLeadForm, stepBadge, type MessageTarget } from './ManageLeadStatus'
+import { CLOSED_STATUSES, LEAD_STATUS_OPTIONS, ManageLeadForm, stepBadge, type MessageTarget } from './ManageLeadStatus'
 import {
   EMPTY_REPLY_PLAN,
   formatDecidedAt,
@@ -70,6 +70,10 @@ function dismissUrl(item: ContactPriorityItem): string | null {
   return `dlr://dismiss?${helperQuery({ kind, key: item.normalizedKey, message_id: item.messageId })}`
 }
 
+/** Shown over the empty reply box of a card that came with no generated draft.
+ * Message sent? logs the exact text, so the box is where that text comes from. */
+const NO_DRAFT_HINT = 'No generated draft — write your reply here, or paste what you sent.'
+
 /** Message sent? wiring for a Clarify detail card: RecordReply for LinkedIn
  * unmatched, a logged reply for leads, else a Sent-folder scan. */
 function clarifySentProps(
@@ -82,27 +86,37 @@ function clarifySentProps(
     onLeadActioned?: (itemId: string, hide: boolean) => void
     acknowledged: boolean
     busy: boolean
+    /** The page is regenerating, scanning or checking the inbox: it drops a scan request. */
+    pageBusy: boolean
   },
 ): Pick<MessageActionsProps, 'messageSentHref' | 'onMessageSent' | 'messageSentDone' | 'messageSentBusy'> {
+  // These two log the exact text (LOG-1), and the server refuses a send with
+  // none. With an empty box there is nothing to log, so the button stays off
+  // until something is written or pasted (a card with no generated draft).
+  const hasText = Boolean(text.trim())
   if (ctx.recordable && item.messageId) {
     return {
-      messageSentHref: recordReplyUrl(item.messageId, item.recruiterName || '', text),
-      onMessageSent: () => ctx.onReplyRecorded?.(item),
+      messageSentHref: hasText ? recordReplyUrl(item.messageId, item.recruiterName || '', text) : undefined,
+      onMessageSent: hasText ? () => ctx.onReplyRecorded?.(item) : undefined,
       messageSentDone: ctx.acknowledged,
       messageSentBusy: ctx.busy,
     }
   }
   if (item.normalizedKey) {
     return {
-      messageSentHref: leadStatusUrl(item.normalizedKey, item.status || 'new', '', {
-        channel: item.channel === 'linkedin' ? 'linkedin' : 'email',
-        message: text,
-      }),
-      onMessageSent: () => ctx.onLeadActioned?.(item.id, true),
+      messageSentHref: hasText
+        ? leadStatusUrl(item.normalizedKey, item.status || 'new', '', {
+            channel: item.channel === 'linkedin' ? 'linkedin' : 'email',
+            message: text,
+          })
+        : undefined,
+      onMessageSent: hasText ? () => ctx.onLeadActioned?.(item.id, true) : undefined,
     }
   }
   return {
-    onMessageSent: ctx.onReplySent ? () => ctx.onReplySent!(item) : undefined,
+    // Off while the page is busy: App ignores the request then, and the
+    // button would show a tick for a Sent scan that never ran.
+    onMessageSent: ctx.onReplySent && !ctx.pageBusy ? () => ctx.onReplySent!(item) : undefined,
     messageSentDone: ctx.acknowledged,
     messageSentBusy: ctx.busy,
   }
@@ -210,6 +224,7 @@ interface Props {
   /** Ack keys whose RecordReply confirm hasn't come back yet. */
   replyRecordPending?: Record<string, number>
   replyScanningId?: string
+  /** App's `busy`: a Sent-scan request made now would be dropped. */
   replyScanBusy?: boolean
   /** Switch to the Duplicates filter, focused on this lead's group. */
   onViewDuplicates?: (normalizedKey: string, firstDuplicateKey?: string) => void
@@ -232,11 +247,17 @@ interface Props {
 
 const NO_DECLINE_REASONS: DeclineReason[] = []
 /** Statuses that take a lead off the action list, so Apply hides its row at once. */
-const CLOSING_STATUSES = new Set(['skipped', 'rejected', 'deleted', 'unavailable'])
+const CLOSING_STATUSES = new Set(CLOSED_STATUSES)
 
 function reopenUrl(item: ContactPriorityItem): string | null {
-  if (!item.postDecline || !item.normalizedKey) return null
-  return leadStatusUrl(item.normalizedKey, 'pursued', 'Reopened after recruiter replied to decline')
+  if (!item.normalizedKey) return null
+  if (item.postDecline) {
+    return leadStatusUrl(item.normalizedKey, 'pursued', 'Reopened after recruiter replied to decline')
+  }
+  if (item.afterSkip) {
+    return leadStatusUrl(item.normalizedKey, 'pursued', 'Reopened after a recruiter wrote on a skipped lead')
+  }
+  return null
 }
 
 // Memoized: this list can run to hundreds of rows, and App re-renders every
@@ -251,6 +272,7 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
   replySentDone = {},
   replyRecordPending = {},
   replyScanningId = '',
+  replyScanBusy = false,
   onViewDuplicates,
   onJumpToSurvivor,
   highlightKey,
@@ -272,9 +294,19 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
   // Clears a stale search term when a jump-to-lead arrives for a row the
   // current query would otherwise hide (2026-08-19, same pattern as
   // ArchivedLeadsPanel's highlight-vs-filter reset below).
+  // `items` is a dependency so a jump whose row only arrives with the next
+  // refresh still clears the search; `clearedForJump` makes that happen once
+  // per jump, so a refresh during the highlight does not wipe what was typed
+  // after it.
+  const clearedForJump = useRef<string | null>(null)
   useEffect(() => {
-    if (!highlightKey) return
+    if (!highlightKey) {
+      clearedForJump.current = null
+      return
+    }
+    if (clearedForJump.current === highlightKey) return
     if (!items.some((item) => item.normalizedKey === highlightKey)) return
+    clearedForJump.current = highlightKey
     setQuery('')
   }, [highlightKey, items])
 
@@ -578,6 +610,10 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
                   {item.postDecline && item.termsChanged && (
                     <span className="pkg-chip terms-changed">Terms may have changed</span>
                   )}
+                  {item.afterSkip && (
+                    <span className="pkg-chip declined">Skipped lead — new message</span>
+                  )}
+                  {item.lowMatch && <span className="pkg-chip missing">Low match</span>}
                   {item.resumeRequested && item.stage === 'decide_apply' && (
                     <span className="pkg-chip missing">Recruiter asked for résumé</span>
                   )}
@@ -611,7 +647,7 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
               <div className="priority-actions">
                 {panelFirst && manageButton}
                 {item.company && item.title ? (
-                  <HistoryLink company={item.company} title={item.title} />
+                  <HistoryLink company={item.company} title={item.title} normalizedKey={item.normalizedKey} />
                 ) : null}
                 {((item.stage === 'clarify' && !replyInPanel) || item.stage === 'send_resume') && (
                   <button
@@ -717,17 +753,16 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
                     <pre className="draft original-message-body">{item.messageBody}</pre>
                   </details>
                 )}
-                {item.draftReply ? (
-                  <textarea
-                    className="draft followup-edit"
-                    rows={Math.max(6, draftOf(item).split('\n').length + 1)}
-                    value={draftOf(item)}
-                    onChange={(e) => setDrafts((d) => ({ ...d, [item.id]: e.target.value }))}
-                    aria-label="Reply message (editable)"
-                  />
-                ) : (
-                  <p className="empty-hint">No generated draft — reply from the thread/inbox.</p>
+                {!item.draftReply && (
+                  <p className="empty-hint">{NO_DRAFT_HINT}</p>
                 )}
+                <textarea
+                  className="draft followup-edit"
+                  rows={Math.max(6, draftOf(item).split('\n').length + 1)}
+                  value={draftOf(item)}
+                  onChange={(e) => setDrafts((d) => ({ ...d, [item.id]: e.target.value }))}
+                  aria-label="Reply message (editable)"
+                />
                 <DetailMessageActions
                   item={item}
                   text={draftOf(item)}
@@ -740,6 +775,7 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
                     onLeadActioned,
                     acknowledged: replyAcknowledged,
                     busy: replyScanning || replyRecording,
+                    pageBusy: replyScanBusy,
                   })}
                 />
                 {!item.normalizedKey && item.messageId && declineReasons.length > 0 && (
@@ -791,21 +827,20 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
                     <strong>Send the message</strong> to {item.recruiterName || 'recruiter'}
                     {item.recruiterEmail ? ` (${item.recruiterEmail})` : ''} — attach résumé + cover
                     letter, then click Message sent? and Package sent?
-                    {item.draftReply && (
-                      <textarea
-                        className="draft followup-edit"
-                        rows={Math.max(6, draftOf(item).split('\n').length + 1)}
-                        value={draftOf(item)}
-                        onChange={(e) => setDrafts((d) => ({ ...d, [item.id]: e.target.value }))}
-                        aria-label="Reply message (editable)"
-                      />
-                    )}
+                    {!item.draftReply && <span className="empty-hint"> {NO_DRAFT_HINT}</span>}
+                    <textarea
+                      className="draft followup-edit"
+                      rows={Math.max(6, draftOf(item).split('\n').length + 1)}
+                      value={draftOf(item)}
+                      onChange={(e) => setDrafts((d) => ({ ...d, [item.id]: e.target.value }))}
+                      aria-label="Reply message (editable)"
+                    />
                     <DetailMessageActions
                       item={item}
                       text={draftOf(item)}
                       onTextChange={(t) => setDrafts((d) => ({ ...d, [item.id]: t }))}
                       messageSentHref={
-                        item.normalizedKey
+                        item.normalizedKey && draftOf(item).trim()
                           ? leadStatusUrl(item.normalizedKey, item.status || 'package_generated', '', {
                               channel: item.channel === 'linkedin' ? 'linkedin' : 'email',
                               message: draftOf(item),

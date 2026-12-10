@@ -36,6 +36,7 @@ from job_tracker.pipeline.pending_workflow import (
     clean_message_body_for_display,
     draft_recruiter_followup_ack,
     draft_wait_followup_message,
+    is_low_match,
 )
 from job_tracker.pipeline.qualifying_reply import draft_qualifying_reply
 from job_tracker.pipeline.reply_intent import draft_live_thread_reply
@@ -208,6 +209,8 @@ def build_one_lead_card(conn, job_key: str, *, now: datetime | None = None) -> d
         "unansweredDays": unanswered_days,
         "status": row["status"] or "",
     }
+    if is_low_match(conn, job_key):
+        item["lowMatch"] = True
     from job_tracker.pipeline.llm_apply import DEFAULT_OUTPUT_ROOT
 
     _attach_folder_links(item, conn=conn, output_root=DEFAULT_OUTPUT_ROOT)
@@ -236,6 +239,7 @@ def build_one_lead_card(conn, job_key: str, *, now: datetime | None = None) -> d
         routes=item["replyPlan"]["routes"],
         their_reply=their_reply,
         dealbreaker=dealbreaker,
+        low_match=bool(item.get("lowMatch")),
     )
     item["nextAction"] = next_action
     item["actionHint"] = next_action

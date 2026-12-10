@@ -43,7 +43,7 @@ Already-triaged mail  →  re-derive outcome from CURRENT lead verdict(s)  →  
 
 - Gmail OAuth for `shawnbecker.recruiting@gmail.com`: `~/.config/job-tracker/credentials.json` + `token.json` — present.
 - `scbboston@gmail.com` / `personal_hub` is **not** processed (left untouched as of 2026-09-13).
-- `CURSOR_API_KEY` in `.env` — required for Stage 2 and Stage 4 (both call Grok through Cursor Ultra). Without it, only Stage 1's keyword scoring works.
+- `ANTHROPIC_API_KEY` in `.env` — required for Stage 2 and Stage 4 (both call the Anthropic API; `RECRUITING_LLM_PROVIDER=cursor` switches them to Grok through a Cursor plan, which needs `CURSOR_API_KEY` instead). Without the key, only Stage 1's keyword scoring works.
 - Candidate profile / JD Match Framework: `~/CLAUDE.md` (dealbreakers, not-dealbreakers, skills vocabulary, banned terms, contact info) and `config/framework.yaml` (the same framework, machine-readable, used by the keyword scorer; LLM evaluate also honors `not_dealbreakers` via `_EVAL_SYSTEM_PROMPT`). Keep these two in sync if the framework changes. In particular: US citizen / no-sponsorship JD requirements are ✅ fit at evaluation; packages still omit work-auth language (§4 rule 11).
 - `var/leads.db` — SQLite dedup store, created automatically on first run. Already has real data from prior runs.
 
@@ -215,6 +215,23 @@ on a LinkedIn reply, click **Reply sent** on that lead’s row (next to
 “Recruiter waiting on you”; requires `tools/reply-sent/install.sh` →
 `replysent://run`) to run the same fast mailbox tick immediately instead of
 waiting for the 3-minute LaunchAgent.
+
+**Backfill both sides of every LinkedIn thread.** LinkedIn never emails what
+you send, so the pipeline only sees the recruiter's side. LinkedIn's own data
+export has both. Request it by hand (LinkedIn → Settings → Data privacy → Get
+a copy of your data → tick **Messages**), download the zip LinkedIn emails a
+link to, then:
+
+```bash
+python scripts/import_linkedin_export.py ~/Downloads/<export>.zip            # dry run: counts only
+python scripts/import_linkedin_export.py ~/Downloads/<export>.zip --details  # dry run: one line per conversation
+python scripts/import_linkedin_export.py ~/Downloads/<export>.zip --write    # import
+```
+
+A dry run opens the database read-only. A conversation that matches no lead,
+or more than one, is listed and skipped; nothing ever creates a lead.
+Importing the same file again, or a later export, adds only what is new.
+Rules: `docs/REQUIREMENTS.md` LOG-6 and MAT-7.
 
 Every table also shows an **Age (days)** column (days since `first_seen`)
 and defaults to oldest-first sort — a lead's value decays the longer it

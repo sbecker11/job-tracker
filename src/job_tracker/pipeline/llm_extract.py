@@ -25,16 +25,25 @@ import os
 import time
 
 from job_tracker.email.models import EmailMessage, ExtractedRole
+from job_tracker.pipeline import llm_provider
 from job_tracker.pipeline.cursor_llm import GROK_FAST_RATES, GROK_HIGH_FAST, grok_rates
 from job_tracker.pipeline.llm_call_log import log_call
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = os.environ.get("JOB_TRACKER_LLM_MODEL", GROK_HIGH_FAST)
+DEFAULT_MODEL = os.environ.get("JOB_TRACKER_LLM_MODEL") or llm_provider.default_model("extract")
 
-# USD per million tokens: (input, output, cache read). Grok 4.7 Fast rates.
-# These estimate Cursor Models pool use. They are not an Anthropic invoice.
+# USD per million tokens: (input, output, cache read). Claude rows are from
+# platform.claude.com/docs/en/about-claude/pricing (checked 2026-12-05). The
+# Grok row is Grok 4.7 Fast and estimates Cursor Models pool use; it is not
+# an invoice. Cache writes are counted at the input rate, so a logged cost
+# can run slightly under the bill.
 _MODEL_PRICING_USD_PER_MTOK: dict[str, tuple[float, float, float]] = {
+    "claude-haiku-4-5": (1.00, 5.00, 0.10),
+    "claude-sonnet-5": (2.00, 10.00, 0.20),
+    "claude-sonnet-5-5": (2.00, 10.00, 0.10),
+    "claude-opus-4-8": (5.00, 25.00, 0.50),
+    "claude-opus-5-5": (4.00, 20.00, 0.20),
     GROK_HIGH_FAST: GROK_FAST_RATES,
 }
 
@@ -100,12 +109,7 @@ _ANTHROPIC_TIMEOUT_S = 120.0
 
 
 def _client():
-    from job_tracker.pipeline.cursor_llm import CursorLLMError, CursorMessages
-
-    try:
-        return CursorMessages(timeout_s=_ANTHROPIC_TIMEOUT_S)
-    except CursorLLMError as exc:
-        raise LLMExtractionError(str(exc)) from exc
+    return llm_provider.client(timeout_s=_ANTHROPIC_TIMEOUT_S, error_cls=LLMExtractionError)
 
 
 def _build_user_prompt(message: EmailMessage) -> str:

@@ -208,6 +208,17 @@ def test_call_and_parse_json_repairs_invalid_json_with_one_retry():
     assert [c.step for c in calls] == ["evaluate", "evaluate_json_repair"]
 
 
+def test_effort_is_sent_only_when_given_and_reaches_the_repair_call():
+    plain = _FakeClient(responses=[json.dumps({"x": 1})])
+    llm_apply._call_and_parse_json("s", "u", model="claude-haiku-4-5", client=plain, step="evaluate")
+    assert "output_config" not in plain.calls[0] and "thinking" not in plain.calls[0]
+
+    client = _FakeClient(responses=["not json", json.dumps({"x": 1})])
+    llm_apply._call_and_parse_json("s", "u", model="claude-haiku-4-5", client=client, step="evaluate", effort="low")
+    assert [call["output_config"] for call in client.calls] == [{"effort": "low"}, {"effort": "low"}]
+    assert all("thinking" not in call for call in client.calls)
+
+
 def test_call_and_parse_json_strips_markdown_fence():
     payload = "```json\n" + json.dumps({"x": 1}) + "\n```"
     client = _FakeClient(responses=[payload])

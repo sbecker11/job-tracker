@@ -79,6 +79,41 @@ def test_export_writes_txt(seeded_db: Path, tmp_path: Path, capsys):
     assert "No non-human tracking data extracted." in log_path.read_text(encoding="utf-8")
 
 
+def test_export_by_key_finds_a_lead_whose_names_changed_after_it_was_stored(tmp_path: Path):
+    from job_tracker.cli.export_communications import export_job_history
+
+    db_path = tmp_path / "leads.db"
+    conn = connect(db_path)
+    lead = JobLead(company="CompanyTBD", title="Role TBD", source_message_id="m1", source_label="single-jd")
+    upsert_lead(conn, lead)
+    add_job_conversation(
+        conn, JobConversation(
+            job_key=lead.normalized_key, direction="inbound", summary="Role details", body_text="Hi, a role for you."
+        )
+    )
+    conn.execute(
+        "UPDATE job_leads SET company = 'Acme', title = 'Engineer' WHERE normalized_key = ?",
+        (lead.normalized_key,),
+    )
+    conn.commit()
+    conn.close()
+    out_root = tmp_path / "out"
+
+    by_names = export_job_history(company="Acme", title="Engineer", db_path=db_path, output_root=out_root)
+    by_key = export_job_history(
+        company="Acme", title="Engineer", job_key=lead.normalized_key, db_path=db_path, output_root=out_root
+    )
+    wrong_key = export_job_history(
+        company="Acme", title="Engineer", job_key="nobody::nothing", db_path=db_path, output_root=out_root
+    )
+
+    assert by_names == {"ok": False, "error": "not found", "company": "Acme", "title": "Engineer"}
+    assert by_key["ok"] is True and by_key["count"] == 1
+    assert Path(by_key["path"]) == out_root / "Acme" / "Engineer" / "communications" / "Communications_Engineer.txt"
+    # A key that finds nothing falls back to company and title.
+    assert wrong_key["error"] == "not found"
+
+
 def test_clean_body_strips_quoted_thread_and_vendor_footer():
     body = """Invitation to Your Screening with W3R
 Hi Shawn,
@@ -502,3 +537,27 @@ def test_status_timeline_lists_stages_oldest_first_and_folds_decline():
     assert labels[:3] == ["Found", "Pursued", "Applied"]
     assert labels[3].startswith("Declined — ")
     assert "Closed - skipped" not in labels
+
+
+def test_linkedin_footer_is_removed_where_it_sits_and_later_text_is_kept():
+    """CARD-20: the export uses the shared footer stripper, so a line written
+    after the footer is no longer cut away with it."""
+    body = (
+        "Thanks for the details, a few questions before we talk.\n"
+        "Is the role fully remote, and is it W2 or 1099?\n\n"
+        "----------------------------------------\n"
+        "This email was intended for Shawn Becker (Senior Software & Data Engineer)\n"
+        "Learn why we included this: https://www.linkedin.com/help/linkedin/answer/4788?midToken=AAAA1111\n"
+        "You are receiving LinkedIn notification emails.\n"
+        "Unsubscribe: https://www.linkedin.com/comm/mypreferences/u/emailunsub?midToken=AAAA1111\n"
+        "Help: https://www.linkedin.com/help/linkedin/answer/67?midToken=AAAA1111\n"
+        "© 2026 LinkedIn Corporation, 1000 West Maude Avenue, Sunnyvale, CA 94085.\n"
+        "LinkedIn and the LinkedIn logo are registered trademarks of LinkedIn.\n"
+        "Weekends are fine for a call.\n"
+    )
+    cleaned = clean_body_for_history(body, summary="")
+    assert cleaned.endswith("Weekends are fine for a call.")
+    assert "fully remote" in cleaned
+    for gone in ("intended for", "Learn why", "Unsubscribe", "Help:", "LinkedIn Corporation", "midToken"):
+        assert gone not in cleaned
+

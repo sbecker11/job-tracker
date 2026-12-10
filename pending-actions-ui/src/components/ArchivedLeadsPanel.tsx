@@ -315,6 +315,7 @@ export const ArchivedLeadsPanel = memo(function ArchivedLeadsPanel({
                       <HistoryLink
                         company={l.company}
                         title={l.title}
+                        normalizedKey={l.normalizedKey}
                         label={`History (${l.commCount})`}
                         titleAttr={`Export and open full communications ODT (${l.commCount} message${l.commCount === 1 ? '' : 's'})`}
                       />

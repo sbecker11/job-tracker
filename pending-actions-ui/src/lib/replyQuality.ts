@@ -44,24 +44,32 @@ const ASKS = {
   remote: /\b(?:fully remote|on-?site|hybrid)\b[^?\n]*\?/i,
   engagement: /\bW-?2 or 1099\b[^?\n]*\?/i,
   rate: /\b(?:rate or salary band|what(?:'|’)?s the rate|rate range)\b[^?\n]*\?/i,
-  jd: /\bjob description\b/i,
+  // Only real JD *asks* — not acknowledgments like "Thanks for sending the job description".
+  jd: /(?:\b(?:could you |please )?(?:paste|send|share|attach)\b[^?\n]{0,80}\bjob description\b|\bjob description\b[^?\n]{0,60}\?)/i,
 }
 const THEY_SAID = {
   endClient: /\b(?:end\s+)?client\s*(?:is|:|-)\s*[A-Z0-9]/i,
   remote: /\b(?:remote|on-?site|hybrid)\b/i,
   engagement: /\b(?:w-?2|1099)\b/i,
   rate: /\$\s?\d/,
-  jd: /\b(?:responsibilities|requirements|qualifications)\b/i,
+  jd: /\b(?:responsibilities|requirements|qualifications|must[- ]have|required skills|what you.?ll do)\b/i,
 }
+// "resume", "résumé" (either accent optional, typed as one character or as e + a
+// combining accent) or "cv", as a whole word. The end of the word is a lookahead
+// because JavaScript's \b only knows ASCII letters: after "é" it never matches.
+const RESUME_WORD = String.raw`\b(?:r[eé]\u0301?sum[eé]\u0301?|cv)(?![\p{L}\p{M}\p{N}_])`
 const THEY_ASKED = {
   rate: /\b(?:your (?:expected |desired )?rate|expect(?:ed|ation)s?\s*(?:rate|salary)|rate expectations?|salary expectations?|expectation rate)\b/i,
   call: /\b(?:good time|time to (?:talk|chat|connect|speak)|(?:a|quick) call|your availability|schedule)\b[^\n]*\?|\b(?:available|free) (?:to|for) (?:a )?(?:call|chat|talk)/i,
-  resume: /\b(?:resume|résumé|cv)\b[^\n]*\?|\bsend (?:me |over )?(?:your|an updated|the latest) (?:resume|résumé|cv)\b/i,
+  resume: new RegExp(
+    String.raw`${RESUME_WORD}[^\n]*\?|\bsend (?:me |over )?(?:your|an updated|the latest) ${RESUME_WORD}`,
+    'iu',
+  ),
 }
 const REPLY_COVERS = {
   rate: /\b(?:rate|range|band|compensation)\b/i,
   call: /\b(?:talk|call|time|chat|speak|phone)\b/i,
-  resume: /\b(?:resume|résumé|cv)\b/i,
+  resume: new RegExp(RESUME_WORD, 'iu'),
 }
 
 // "Hi Ann," and "Hello, Dr. Lee." — group 2 is the name.
@@ -161,12 +169,13 @@ export function checkMessage(text: string, ctx: QualityContext): QualityIssue[] 
           fix: (s) => dropQuestionLines(s, ASKS[k]),
         })
     }
-    if (ASKS.jd.test(t) && THEY_SAID.jd.test(theirs) && theirs.length > 1500)
+    if (ASKS.jd.test(t) && THEY_SAID.jd.test(theirs) && theirs.length > 800)
       add({
         id: 'reask:jd',
         level: 'suggest',
         message: 'Asks for the job description, but their message looks like it includes one.',
         suggestion: 'Check their message; ask only for what is missing.',
+        fix: (s) => dropQuestionLines(s, ASKS.jd),
       })
     if (THEY_ASKED.rate.test(theirs) && !REPLY_COVERS.rate.test(t))
       add({

@@ -140,7 +140,7 @@ function LeadTable({
                     <div className="decide-actions">
                       <span>{r.nextAction || r.actionHint || 'Review reviews → pursue or skip'}</span>
                       {r.company && r.title ? (
-                        <HistoryLink company={r.company} title={r.title} />
+                        <HistoryLink company={r.company} title={r.title} normalizedKey={r.normalizedKey} />
                       ) : null}
                       <ManageLeadStatus normalizedKey={r.normalizedKey} />
                     </div>

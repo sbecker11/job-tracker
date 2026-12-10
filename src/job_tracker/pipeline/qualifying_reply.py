@@ -111,8 +111,9 @@ _RATE_ASKED_OR_GIVEN_RE = re.compile(
 _JD_SUBSTANCE_RE = re.compile(
     # Deliberately omit bare "job description" — thin InMails say
     # "I've attached the job description" with no substance (Evan T.).
+    # Include hyphenated "Must-Have" (TEKsystems / Church SSE follow-ups).
     r"\b(required skills|responsibilities|qualifications|years of experience|"
-    r"must have|what you.?ll do)\b|"
+    r"must[- ]have|what you.?ll do)\b|"
     r"^(?:Position|Role|Title)\s*[:\-]",
     re.I | re.M,
 )

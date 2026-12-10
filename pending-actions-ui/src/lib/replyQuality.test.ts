@@ -69,4 +69,26 @@ describe('checkMessage', () => {
   it('does not treat the phone number as a rate', () => {
     expect(ids(`Hi Ed,\n\nHappy to talk. You can reach me at +1 857-891-0896.\n\n${SIG}`, '', 'Ed')).toEqual([])
   })
+
+  it('does not flag thanking them for a job description as asking for one', () => {
+    const their =
+      'Please see the job description we spoke about below.\n\n' +
+      'Must-Have Technical Skills\nSignificant full-stack experience utilizing React and Node\n' +
+      'AWS cloud experience\nPostgreSQL databases\n\n' +
+      'Legacy Modernization Work\nPrimary responsibilities include rewriting AngularJS applications.\n' +
+      'x'.repeat(900)
+    const text =
+      `Hi Gabriella,\n\nThanks for sending the job description, and for the conversation. ` +
+      `I'm interested and want you to submit me.\n\n${SIG}`
+    expect(ids(text, their, 'Gabriella')).not.toContain('reask:jd')
+  })
+
+  it('still flags a real job-description ask when their message already includes one', () => {
+    const their =
+      'Must-Have Technical Skills\nReact and Node\nAWS\nPostgreSQL\n\nPrimary responsibilities include rewriting AngularJS.\n' +
+      'x'.repeat(900)
+    const text =
+      `Hi Gabriella,\n\nCould you paste the job description into the thread?\n\n${SIG}`
+    expect(ids(text, their, 'Gabriella')).toContain('reask:jd')
+  })
 })

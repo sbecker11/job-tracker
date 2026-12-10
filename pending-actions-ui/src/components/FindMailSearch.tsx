@@ -159,7 +159,7 @@ function HitList({
                     </a>
                   ) : null}
                   {hit.company && hit.title ? (
-                    <HistoryLink company={hit.company} title={hit.title} className="btn link" />
+                    <HistoryLink company={hit.company} title={hit.title} normalizedKey={hit.job_key} className="btn link" />
                   ) : null}
                   {hit.job_key && hit.lead_href ? (
                     <a

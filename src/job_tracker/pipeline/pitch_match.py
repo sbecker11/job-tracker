@@ -56,7 +56,9 @@ def names_compatible(a: str, b: str) -> bool:
     ta, tb = _tokens(a), _tokens(b)
     if not ta or not tb or ta[0] != tb[0] or len(ta[0]) < 2:
         return False
-    short, long = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+    # With the same number of words, the one ending in an initial is the short
+    # form (`Pat E` / `Pat Example`), whichever side it was passed on.
+    short, long = sorted((ta, tb), key=lambda t: (len(t), len(t[-1])))
     if len(short) == 1 or short == long[: len(short)]:
         return True
     return (

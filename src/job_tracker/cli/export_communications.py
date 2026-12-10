@@ -34,11 +34,13 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from job_tracker.pipeline.llm_apply import DEFAULT_OUTPUT_ROOT, _job_folder, _safe_filename
 from job_tracker.pipeline.models import JobDocument
+from job_tracker.pipeline.pending_workflow import strip_linkedin_footer
 from job_tracker.pipeline.store import (
     DEFAULT_DB_PATH,
     add_job_document,
     connect,
     get_job,
+    get_job_by_key,
     get_sibling_titles,
     list_job_contacts,
     list_job_conversations,
@@ -77,7 +79,10 @@ _MAILTO_RE = re.compile(r"<mailto:[^>]+>", re.I)
 _WRAPPED_URL_RE = re.compile(r"<(https?://[^>]+)>")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _INVISIBLE_RE = re.compile(r"[\u00ad\u034f\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]|͏")
-_LINKEDIN_FOOTER_RE = re.compile(
+# LinkedIn's own footer is `pending_workflow.strip_linkedin_footer` (CARD-20).
+# This export-only cut drops whatever follows "This email was intended for"
+# from any other sender, to the end of the text.
+_INTENDED_FOR_TAIL_RE = re.compile(
     r"(?:\n[-–—]{5,}\s*\nThis email was intended for\b.*"
     r"|\nThis email was intended for\b.*)",
     re.I | re.S,
@@ -145,7 +150,8 @@ def _parse_when(value: str) -> datetime | None:
 def _strip_linkedin_notification_chrome(text: str) -> str:
     """IMAP/Gmail LinkedIn copies sandwich the real InMail in notification chrome."""
     text = _INVISIBLE_RE.sub("", text or "")
-    text = _LINKEDIN_FOOTER_RE.sub("", text)
+    text = strip_linkedin_footer(text)
+    text = _INTENDED_FOR_TAIL_RE.sub("", text)
     hopes = list(re.finditer(r"(?im)^I hope you are well\b.*", text))
     if hopes:
         first_line = hopes[0].group(0).strip()
@@ -741,8 +747,15 @@ def export_job_history(
     title: str,
     db_path: Path = DEFAULT_DB_PATH,
     output_root: Path = DEFAULT_OUTPUT_ROOT,
+    job_key: str = "",
 ) -> dict:
     """Write the communications text file and return a JSON-serializable result.
+
+    ``job_key`` is the lead's stored ``normalized_key``. Give it when you have
+    it: a lead first stored under a placeholder company or title keeps that
+    key after the names are filled in, so the key made from today's company
+    and title does not find it. Without a key, or when the key finds no lead,
+    the lead is looked up by company and title.
 
     Does not open the file — the URL-scheme helper and the local HTTP API
     decide whether to `open` it.
@@ -753,7 +766,9 @@ def export_job_history(
         return {"ok": False, "error": "company and title are required"}
     conn = connect(db_path)
     try:
-        job = get_job(conn, company, title)
+        job = get_job_by_key(conn, job_key.strip()) if job_key.strip() else None
+        if job is None:
+            job = get_job(conn, company, title)
         if job is None:
             return {"ok": False, "error": "not found", "company": company, "title": title}
         job_key = job["normalized_key"]

@@ -164,6 +164,71 @@ def test_pass_advances_status_to_skipped(monkeypatch, seeded_db: Path, capsys):
     assert row["llm_verdict"] == "pass"
 
 
+def test_pass_keeps_a_lead_with_an_unanswered_personal_message(monkeypatch, seeded_db: Path, capsys):
+    """LIFE-8: the recruiter wrote and has no answer yet, so the pass does not skip."""
+    from job_tracker.pipeline.models import JobContact, JobConversation
+    from job_tracker.pipeline.pending_workflow import PASS_KEPT_NOTE
+    from job_tracker.pipeline.store import add_job_contact, add_job_conversation
+
+    conn = connect(seeded_db)
+    key = conn.execute("SELECT normalized_key FROM job_leads WHERE company = 'WaferWire'").fetchone()[0]
+    add_job_contact(conn, JobContact(job_key=key, name="Pat Example", email="pat@staffing.example"))
+    add_job_conversation(
+        conn,
+        JobConversation(
+            job_key=key,
+            message_id="m-pitch",
+            direction="inbound",
+            summary="A role you may like",
+            body_text="Hi Shawn, I have a role for you. Can we talk this week?",
+        ),
+    )
+    conn.close()
+    monkeypatch.setattr(
+        process_awaiting_llm_review,
+        "generate_two_tier_package",
+        lambda *a, **k: _tier(verdict="pass"),
+    )
+    rc = sweep_main(["--db", str(seeded_db)])
+    assert rc == 0
+    assert "kept open" in capsys.readouterr().out
+
+    conn = connect(seeded_db)
+    row = conn.execute("SELECT status, llm_verdict, notes FROM job_leads WHERE company = 'WaferWire'").fetchone()
+    conn.close()
+    assert row["status"] == "new"
+    assert row["llm_verdict"] == "pass"
+    assert PASS_KEPT_NOTE in (row["notes"] or "")
+
+
+def test_pass_skips_once_the_personal_message_is_answered(monkeypatch, seeded_db: Path, capsys):
+    from job_tracker.pipeline.models import JobContact, JobConversation
+    from job_tracker.pipeline.store import add_job_contact, add_job_conversation
+
+    conn = connect(seeded_db)
+    key = conn.execute("SELECT normalized_key FROM job_leads WHERE company = 'WaferWire'").fetchone()[0]
+    add_job_contact(conn, JobContact(job_key=key, name="Pat Example", email="pat@staffing.example"))
+    for direction, when in (("inbound", "2026-08-01T10:00:00+00:00"), ("outbound", "2026-08-02T10:00:00+00:00")):
+        add_job_conversation(
+            conn,
+            JobConversation(
+                job_key=key, message_id=f"m-{direction}", direction=direction, summary="Thread", occurred_at=when
+            ),
+        )
+    conn.close()
+    monkeypatch.setattr(
+        process_awaiting_llm_review,
+        "generate_two_tier_package",
+        lambda *a, **k: _tier(verdict="pass"),
+    )
+    assert sweep_main(["--db", str(seeded_db)]) == 0
+
+    conn = connect(seeded_db)
+    row = conn.execute("SELECT status FROM job_leads WHERE company = 'WaferWire'").fetchone()
+    conn.close()
+    assert row["status"] == "skipped"
+
+
 def test_review_leaves_status_at_new(monkeypatch, seeded_db: Path, capsys):
     monkeypatch.setattr(
         process_awaiting_llm_review,

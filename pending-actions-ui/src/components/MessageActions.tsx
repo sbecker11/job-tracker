@@ -148,7 +148,7 @@ export function MessageActions({
     onMessageSent?.()
   }
   const onMessageSentClick = (event: { preventDefault: () => void }) => {
-    if (loggingRef.current || messageSent) return
+    if (loggingRef.current || messageSent || messageSentBusy) return
     if (!messageSentHref || !isLoggedSendHref(messageSentHref)) {
       logMessage()
       return
@@ -205,7 +205,16 @@ export function MessageActions({
             </span>
           )
         ) : (
-          <span className="btn disabled" title="No email, LinkedIn or phone found">
+          <span
+            className="btn disabled"
+            title={
+              !route
+                ? 'No email, LinkedIn or phone found'
+                : hasText
+                  ? `No send link for ${route.how} here; send it yourself, then click Message sent?`
+                  : 'Write the message first'
+            }
+          >
             Send message
           </span>
         )}
@@ -213,7 +222,7 @@ export function MessageActions({
           <button
             type="button"
             className={messageSent ? 'btn muted' : 'btn'}
-            disabled={logging || messageSent}
+            disabled={logging || messageSent || messageSentBusy}
             onClick={onMessageSentClick}
             title="After you send it: log the message and start the wait clock"
           >

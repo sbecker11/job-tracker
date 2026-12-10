@@ -569,3 +569,38 @@ def test_json_for_script_escapes_angle_brackets():
     assert "\\u003c" in raw
     assert "\\u003e" in raw
     assert json.loads(raw)["messageId"] == "imap:<123@host.example>"
+
+
+def test_unmatched_message_text_is_shown_without_linkedins_footer(tmp_path: Path):
+    """CARD-20: the unmatched list's preview and full text go through the same
+    cleaner as every other message the page shows."""
+    conn = connect(tmp_path / "leads.db")
+    message = "Hi Shawn, I have a Data Engineer role with a client of ours. Are you open to a quick chat?"
+    footer = (
+        "----------------------------------------\n"
+        "This email was intended for Shawn Becker (Senior Software & Data Engineer)\n"
+        "Learn why we included this: https://www.linkedin.com/help/linkedin/answer/4788?midToken=AAAA1111\n"
+        "You are receiving LinkedIn notification emails.\n"
+        "Unsubscribe: https://www.linkedin.com/comm/mypreferences/u/emailunsub?midToken=AAAA1111\n"
+        "Help: https://www.linkedin.com/help/linkedin/answer/67?midToken=AAAA1111\n"
+        "© 2026 LinkedIn Corporation, 1000 West Maude Avenue, Sunnyvale, CA 94085.\n"
+        "LinkedIn and the LinkedIn logo are registered trademarks of LinkedIn."
+    )
+    record_unmatched_message(
+        conn,
+        UnmatchedMessage(
+            message_id="msg-footer",
+            direction="inbound",
+            from_address="Pat Example <hit-reply@linkedin.com>",
+            to_address="me@example.com",
+            subject="Data Engineer role",
+            body_text=f"{message}\n\n{footer}",
+        ),
+    )
+
+    data = render_pending_actions.render(conn, output_root=tmp_path, now=NOW)
+    conn.close()
+
+    (entry,) = data["unmatched_communications"]
+    assert entry["body"] == message
+    assert entry["preview"] == message[:180]

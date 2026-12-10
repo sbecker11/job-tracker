@@ -54,9 +54,97 @@ _GMAIL_API_ID_RE = re.compile(r"^[0-9a-f]{10,}$", re.I)
 _LINKEDIN_COMBINING_JOINER = "\u034f"
 
 
+# LinkedIn closes every notification email with the same block: a rule, who the
+# mail was intended for, "Learn why we included this", "You are receiving ...
+# emails.", Unsubscribe and Help links carrying long tracking parameters, and
+# its copyright and trademark lines. A reply that quotes the notification
+# carries the same block behind "> " marks, re-wrapped by the mail client.
+_LI_FOOTER_START_RE = re.compile(r"(?i)^[>\s]*This email was intended for\b")
+_LI_FOOTER_ANCHOR_RE = re.compile(r"(?i)^[>\s]*Learn why we included this\b")
+_LI_FOOTER_END_RE = re.compile(r"(?i)registered trademarks of LinkedIn|\bLinkedIn Corporation,")
+_LI_FOOTER_PROOF_RE = re.compile(r"(?i)Learn why we included this|\bLinkedIn Corporation,")
+_LI_FOOTER_RULE_RE = re.compile(r"^[>\s]*[-–—_]{5,}\s*$")
+_LI_FOOTER_LINK_LINE_RE = re.compile(
+    r"(?i)^[>\s]*(?:Learn why we included this|Unsubscribe|Help|Manage your job alerts)[:.]?\s*"
+    r"<?https?://(?:[\w-]+\.)*linkedin\.com/\S*(?:\s*·\s*Help:?\s*<?https?://(?:[\w-]+\.)*linkedin\.com/\S*)?\s*$"
+)
+# The longest footer seen is 13 lines (quoted and re-wrapped); 30 leaves room
+# without letting a start line pair up with an unrelated end line far below.
+_LI_FOOTER_MAX_LINES = 30
+
+
+def _linkedin_footer_end(lines: list[str], start: int) -> int | None:
+    """Index of the footer's last line when a LinkedIn footer starts at
+    `start`, else None. "This email was intended for" alone is not proof: other
+    senders' confidentiality notices open the same way."""
+    window = lines[start : start + _LI_FOOTER_MAX_LINES]
+    if not any(_LI_FOOTER_PROOF_RE.search(line) for line in window):
+        return None
+    end = next((i for i, line in enumerate(window) if _LI_FOOTER_END_RE.search(line)), None)
+    if end is None:
+        return None
+    # The copyright line is followed by the trademark line; stop there, so a
+    # second footer further down the same mail is handled on its own.
+    while end + 1 < len(window) and _LI_FOOTER_END_RE.search(window[end + 1]):
+        end += 1
+    return start + end
+
+
+def strip_linkedin_footer(text: str) -> str:
+    """Remove LinkedIn's notification footer from a message body.
+
+    The one owner of "what is LinkedIn's footer" (REQUIREMENTS CARD-20): the
+    page's message text and the communications text file both call it. The
+    block is removed from its first line to its trademark line, with the rule
+    above it, wherever it sits and whether or not it is quoted. A footer line
+    left on its own (Learn why, Unsubscribe, Help or Manage your job alerts,
+    followed by a linkedin.com link) is removed too. Everything else stays,
+    blank lines included, and a body without the footer comes back unchanged.
+    """
+    body = text or ""
+    if "linkedin" not in body.lower():
+        return body
+    lines = body.split("\n")
+    kept: list[str] = []
+    removed = False
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        end = None
+        if _LI_FOOTER_START_RE.match(line) or _LI_FOOTER_ANCHOR_RE.match(line):
+            end = _linkedin_footer_end(lines, i)
+        if end is not None:
+            # The rule LinkedIn draws above its footer goes with it.
+            back = len(kept)
+            while back and not kept[back - 1].strip(" \t\r>"):
+                back -= 1
+            if back and _LI_FOOTER_RULE_RE.match(kept[back - 1]):
+                del kept[back - 1 :]
+            removed = True
+            i = end + 1
+            continue
+        if _LI_FOOTER_LINK_LINE_RE.match(line):
+            removed = True
+            i += 1
+            continue
+        kept.append(line)
+        i += 1
+    return "\n".join(kept) if removed else body
+
+
 def clean_message_body_for_display(text: str) -> str:
-    """Strip LinkedIn's invisible tracking-pixel padding for on-screen display."""
-    return (text or "").replace(_LINKEDIN_COMBINING_JOINER, "")
+    """Message text as the page shows it: LinkedIn's invisible tracking-pixel
+    padding and its notification footer (`strip_linkedin_footer`) are removed.
+    The stored `body_text` is left untouched."""
+    body = (text or "").replace(_LINKEDIN_COMBINING_JOINER, "")
+    cleaned = strip_linkedin_footer(body)
+    if cleaned == body:
+        return body
+    # Blank lines and bare quote marks left hanging where the footer was go too.
+    lines = cleaned.split("\n")
+    while lines and not lines[-1].strip(" \t\r>"):
+        lines.pop()
+    return "\n".join(lines).rstrip()
 
 
 def _gmail_api_id_for_conversations(convs: list, preferred: str = "") -> str:
@@ -289,6 +377,143 @@ def _has_human_recruiter_on_file(conn, job_key: str) -> bool:
     return False
 
 
+# Leads that began with a person writing to Shawn (REQUIREMENTS LIFE-8). The
+# job-board labels (single-jd, multi-jd-in-body, link-only-digest) are left
+# out on purpose, and so is "manual": its inbound rows are hand-entered
+# status notes, not messages.
+PERSONAL_SOURCE_LABELS = frozenset(
+    {
+        "linkedin_message",
+        "linkedin-inmail",
+        "linkedin_inmail",
+        "linkedin",
+        "call",
+        "phone",
+        "sms",
+        "text",
+        "email",
+        "pasted_message",
+    }
+)
+_PERSONAL_HUB_PREFIX = "personal_hub:"
+_PERSONAL_CHANNELS = frozenset({"linkedin", "call", "sms"})
+# LinkedIn sends a member's own message from these two addresses, so they are
+# a person writing; every other linkedin.com sender is an alert or a digest.
+_LINKEDIN_MESSAGE_RELAYS = frozenset({"hit-reply@linkedin.com", "inmail-hit-reply@linkedin.com"})
+
+PASS_KEPT_NOTE = (
+    "Scored pass, but a recruiter's personal message is unanswered, so the lead "
+    "stays open as a low match (LIFE-8)"
+)
+
+
+def _is_personal_source(source_label: str | None) -> bool:
+    label = (source_label or "").strip().lower()
+    return label in PERSONAL_SOURCE_LABELS or label.startswith(_PERSONAL_HUB_PREFIX)
+
+
+def _is_automated_sender(email: str) -> bool:
+    """A job-alert, digest or no-reply sender (not LinkedIn's message relays)."""
+    e = (email or "").strip().lower()
+    if not e or e in _LINKEDIN_MESSAGE_RELAYS:
+        return False
+    return e in GENERIC_RELAY_ADDRESSES or _is_system_email(e)
+
+
+def _is_status_note(conv) -> bool:
+    """A hand-entered "status: …" row logged as inbound; nobody sent it."""
+    return not (conv["message_id"] or "").strip() and (conv["summary"] or "").strip().lower().startswith("status:")
+
+
+def personal_recruiter_messages(conn, job_key: str, convs: list | None = None) -> list:
+    """Every personal recruiter message on this lead, in stored order. The
+    one owner of "personal" (REQUIREMENTS LIFE-8).
+
+    Personal is narrower than `_human_inbound_conversations`, which also
+    counts job-board alert mail on digest leads. The lead needs a human
+    recruiter on file, and the message must be inbound, not a digest, an
+    auto-acknowledgement or a status note, and not from a job-alert or
+    no-reply sender. On top of that, either the message came by LinkedIn,
+    call or text, or the lead itself is personal: marked direct recruiter
+    outreach, or with a source label in `PERSONAL_SOURCE_LABELS`.
+    `convs`: the lead's conversations, when the caller already read them.
+    """
+    lead = conn.execute(
+        "SELECT source_label, direct_recruiter_outreach FROM job_leads "
+        "WHERE normalized_key = ? AND deleted_at IS NULL",
+        (job_key,),
+    ).fetchone()
+    if lead is None:
+        return []
+    if convs is None:
+        convs = list(list_job_conversations(conn, job_key))
+    lead_is_personal = lead["direct_recruiter_outreach"] == 1 or _is_personal_source(lead["source_label"])
+    candidates = [
+        c
+        for c in _human_inbound_conversations(convs)
+        if not _is_status_note(c) and (lead_is_personal or (c["channel"] or "").strip().lower() in _PERSONAL_CHANNELS)
+    ]
+    if not candidates or not _has_human_recruiter_on_file(conn, job_key):
+        return []
+    sender = {
+        r["id"]: r["email"] or ""
+        for r in conn.execute(
+            "SELECT c.id, k.email FROM job_conversations c JOIN job_contacts k ON k.id = c.contact_id "
+            "WHERE c.job_key = ?",
+            (job_key,),
+        )
+    }
+    return [c for c in candidates if not _is_automated_sender(sender.get(c["id"], ""))]
+
+
+def unanswered_personal_message(conn, job_key: str, convs: list | None = None):
+    """The newest personal recruiter message on this lead that Shawn has not
+    answered, or None. The one owner of that decision (REQUIREMENTS LIFE-8).
+    Personal is `personal_recruiter_messages`; unanswered means no outbound
+    message is newer. `convs`: the lead's conversations, when already read.
+    """
+    if convs is None:
+        convs = list(list_job_conversations(conn, job_key))
+    personal = personal_recruiter_messages(conn, job_key, convs)
+    if not personal:
+        return None
+    newest = max(personal, key=lambda c: _sort_time(c["occurred_at"]))
+    outbound = [_sort_time(c["occurred_at"]) for c in convs if (c["direction"] or "") == "outbound"]
+    if outbound and max(outbound) >= _sort_time(newest["occurred_at"]):
+        return None
+    return newest
+
+
+def skip_on_pass_verdict(conn, job_key: str) -> bool:
+    """Act on a "pass" verdict: move the lead to `skipped`, unless a personal
+    recruiter message is unanswered (LIFE-8). Then the lead keeps its status
+    and gets a note, so its Clarify card still shows. Returns True when the
+    lead was skipped."""
+    from job_tracker.pipeline.store import advance_status, append_lead_note
+
+    if unanswered_personal_message(conn, job_key) is None:
+        advance_status(conn, job_key, "skipped")
+        return True
+    row = conn.execute("SELECT notes FROM job_leads WHERE normalized_key = ?", (job_key,)).fetchone()
+    if row is not None and PASS_KEPT_NOTE not in (row["notes"] or ""):
+        append_lead_note(conn, job_key, PASS_KEPT_NOTE)
+    return False
+
+
+LOW_MATCH_LEAD_IN = "Low match: the score says pass. "
+
+
+def is_low_match(conn, job_key: str) -> bool:
+    """True when the lead's verdict is "pass" (the LLM's, else the rule
+    score's). Its card is marked as a low match (CARD-18)."""
+    row = conn.execute(
+        "SELECT verdict, llm_verdict FROM job_leads WHERE normalized_key = ?", (job_key,)
+    ).fetchone()
+    if row is None:
+        return False
+    return (row["llm_verdict"] or row["verdict"] or "").strip().lower() == "pass"
+
+
 def _next_action_clarify(
     *,
     channel: str,
@@ -301,10 +526,12 @@ def _next_action_clarify(
     routes: list[dict] | None = None,
     dealbreaker: str = "",
     their_reply: bool = False,
+    low_match: bool = False,
 ) -> str:
     """`routes` is the card's reply plan (pipeline/reply_plan.py); when given,
     the send step follows its first route instead of guessing from the links.
-    `dealbreaker` (a §3 label) means the card's draft is a decline letter."""
+    `dealbreaker` (a §3 label) means the card's draft is a decline letter.
+    `low_match` says the lead's score is "pass" (CARD-18)."""
     who = recruiter_name.strip() or "the recruiter"
     thread_url = (thread_url or "").strip()
     gmail_url = (gmail_url or "").strip()
@@ -335,6 +562,8 @@ def _next_action_clarify(
         prefix = f"Recruiter followed up{age} — reply now. "
     else:
         prefix = ""
+    if low_match:
+        prefix += LOW_MATCH_LEAD_IN
     numbered = " ".join(f"({i}) {step}" for i, step in enumerate(steps, 1))
     return f"YOUR ACTION: {prefix}{numbered}"
 
@@ -634,6 +863,8 @@ def build_clarify_queue(
             ).screen_first
             if screen_first:
                 item["screenFirst"] = True
+        if key and is_low_match(conn, key):
+            item["lowMatch"] = True
         next_action = _next_action_clarify(
             channel=item.get("channel") or "email",
             recruiter_name=item.get("recruiterName") or "",
@@ -642,9 +873,12 @@ def build_clarify_queue(
             thread_url=item.get("threadUrl") or "",
             gmail_url=item.get("gmailUrl") or "",
             screen_first=screen_first,
+            low_match=bool(item.get("lowMatch")),
         )
-        if item.get("postDecline") and item.get("nextAction"):
+        if (item.get("postDecline") or item.get("afterSkip")) and item.get("nextAction"):
             next_action = item["nextAction"]
+            if item.get("lowMatch") and not item.get("postDecline"):
+                next_action = next_action.replace("YOUR ACTION: ", f"YOUR ACTION: {LOW_MATCH_LEAD_IN}", 1)
         item["nextAction"] = next_action
         item["actionHint"] = next_action
         queue.append(item)
@@ -702,7 +936,7 @@ def build_clarify_queue(
         if not _has_replyable_contact(from_address=fr, recruiter_name=name, thread_url=thread):
             continue
         # Skip pure LinkedIn senders — those belong in linkedin_reply_queue.
-        if fr.strip().lower() in {"hit-reply@linkedin.com", "inmail-hit-reply@linkedin.com"}:
+        if fr.strip().lower() in _LINKEDIN_MESSAGE_RELAYS:
             continue
         body = m.get("body") or ""
         if is_candidate_marketing(body, subject=m.get("subject") or ""):
@@ -833,31 +1067,12 @@ def build_clarify_queue(
             }
         )
 
-    # Recruiter followed up after Shawn's last outbound — must not get buried.
     _REPLY_DUE_MAX_AGE_DAYS = 30
-    for r in conn.execute(
-        """
-        SELECT normalized_key, company, title, source_label, first_seen
-        FROM job_leads
-        WHERE deleted_at IS NULL
-          AND status NOT IN ('rejected', 'skipped', 'accepted', 'started',
-                             'deleted', 'unavailable', 'hired')
-        """
-    ):
+
+    def _reply_item(r, convs: list, unanswered, *, their_reply: bool) -> dict:
+        """The card for answering `unanswered`, a message on lead `r`'s thread.
+        `their_reply` is True when Shawn had already written on this thread."""
         key = r["normalized_key"]
-        if key in seen_keys:
-            continue
-        if not _has_human_recruiter_on_file(conn, key):
-            continue
-        convs = list(list_job_conversations(conn, key))
-        outbound = [c for c in convs if (c["direction"] or "") == "outbound"]
-        if not outbound:
-            continue  # first-touch pitches handled above
-        unanswered = _unanswered_inbound(convs)
-        if unanswered is None:
-            continue
-        if age_days_fn(unanswered["occurred_at"], now) > _REPLY_DUE_MAX_AGE_DAYS:
-            continue
         unanswered_days = _unanswered_days(convs, age_days_fn, now)
         recruiter, email, phone, email_is_li_relay = _recruiter_contact(conn, key)
         body = unanswered["body_text"] or ""
@@ -871,7 +1086,7 @@ def build_clarify_queue(
             known_recruiter_name=recruiter,
             received_at=unanswered["occurred_at"] or "",
             thread_replies=later,
-            followup=True,
+            followup=their_reply,
         )
         gaps = drafted.gaps
         still_needs_clarifiers = any(
@@ -914,15 +1129,15 @@ def build_clarify_queue(
             reply_due=True,
             unanswered_days=unanswered_days,
             thread_url=thread,
-            their_reply=True,
+            their_reply=their_reply,
             dealbreaker=dealbreaker,
         )
-        _add(
+        return (
             {
                 "kind": "lead",
                 "stage": "clarify",
                 "channel": channel,
-                "theirReply": True,
+                "theirReply": their_reply,
                 "dealbreaker": dealbreaker,
                 "recruiterName": recruiter or drafted.recruiter_name,
                 "recruiterEmail": email,
@@ -945,6 +1160,32 @@ def build_clarify_queue(
                 "nextAction": next_action,
             }
         )
+
+    # Recruiter followed up after Shawn's last outbound — must not get buried.
+    for r in conn.execute(
+        """
+        SELECT normalized_key, company, title, source_label, first_seen
+        FROM job_leads
+        WHERE deleted_at IS NULL
+          AND status NOT IN ('rejected', 'skipped', 'accepted', 'started',
+                             'deleted', 'unavailable', 'hired')
+        """
+    ):
+        key = r["normalized_key"]
+        if key in seen_keys:
+            continue
+        if not _has_human_recruiter_on_file(conn, key):
+            continue
+        convs = list(list_job_conversations(conn, key))
+        outbound = [c for c in convs if (c["direction"] or "") == "outbound"]
+        if not outbound:
+            continue  # first-touch pitches handled above
+        unanswered = _unanswered_inbound(convs)
+        if unanswered is None:
+            continue
+        if age_days_fn(unanswered["occurred_at"], now) > _REPLY_DUE_MAX_AGE_DAYS:
+            continue
+        _add(_reply_item(r, convs, unanswered, their_reply=True))
 
     # Recruiter wrote back after Shawn declined — skipped leads are excluded
     # above, so without this the reply (often a better offer) is invisible.
@@ -1027,6 +1268,74 @@ def build_clarify_queue(
                 "declineReason": code,
                 "declineReasonLabel": label,
                 "termsChanged": changed,
+                "actionHint": next_action,
+                "nextAction": next_action,
+            }
+        )
+
+    # CARD-18: a low-match (pass) lead that is still open because a recruiter's
+    # personal message is unanswered (LIFE-8) always gets its Clarify card,
+    # even when the loops above had nothing left to clarify.
+    for r in conn.execute(
+        """
+        SELECT normalized_key, company, title, source_label, first_seen
+        FROM job_leads
+        WHERE deleted_at IS NULL
+          AND status NOT IN ('rejected', 'skipped', 'accepted', 'started',
+                             'deleted', 'unavailable', 'hired')
+          AND lower(coalesce(llm_verdict, verdict, '')) = 'pass'
+        """
+    ):
+        key = r["normalized_key"]
+        if key in seen_keys:
+            continue
+        message = unanswered_personal_message(conn, key)
+        if message is None:
+            continue
+        convs = list(list_job_conversations(conn, key))
+        replied_before = any((c["direction"] or "") == "outbound" for c in convs)
+        limit = _REPLY_DUE_MAX_AGE_DAYS if replied_before else _OUTREACH_MAX_AGE_DAYS
+        if age_days_fn(message["occurred_at"], now) > limit:
+            continue
+        _add({**_reply_item(r, convs, message, their_reply=replied_before), "replyId": f"low-match:{key}"})
+
+    # CARD-19: a personal recruiter message that arrived after the lead was
+    # skipped (stale, pass, or by hand). Declined leads are handled above.
+    for r in conn.execute(
+        """
+        SELECT normalized_key, company, title, source_label, first_seen, skipped_at
+        FROM job_leads
+        WHERE deleted_at IS NULL AND status = 'skipped' AND skipped_at IS NOT NULL
+          AND declined_at IS NULL AND duplicate_of_key IS NULL
+        """
+    ):
+        key = r["normalized_key"]
+        if key in seen_keys:
+            continue
+        message = unanswered_personal_message(conn, key)
+        skipped = _sort_time(r["skipped_at"])
+        if message is None or _sort_time(message["occurred_at"]) <= skipped:
+            continue
+        if age_days_fn(message["occurred_at"], now) > _REPLY_DUE_MAX_AGE_DAYS:
+            continue
+        convs = list(list_job_conversations(conn, key))
+        item = _reply_item(
+            r, convs, message, their_reply=any((c["direction"] or "") == "outbound" for c in convs)
+        )
+        unanswered_days = _unanswered_days(
+            [c for c in convs if _sort_time(c["occurred_at"]) > skipped], age_days_fn, now
+        )
+        who = item["recruiterName"] or "the recruiter"
+        next_action = (
+            f"YOUR ACTION: {who} wrote {unanswered_days}d ago, after this lead was skipped — "
+            "read it; Reopen if it's worth pursuing, otherwise Copy reply or Dismiss."
+        )
+        _add(
+            {
+                **item,
+                "replyId": f"after-skip:{key}",
+                "afterSkip": True,
+                "unansweredDays": unanswered_days,
                 "actionHint": next_action,
                 "nextAction": next_action,
             }
@@ -1862,6 +2171,42 @@ def direct_outreach_keys(conn) -> frozenset[str]:
     )
 
 
+def _lower_priority_rule() -> tuple[frozenset[str], re.Pattern[str] | None]:
+    """`lower_priority` from config/framework.yaml: role families and one title pattern."""
+    try:
+        rule = load_framework(DEFAULT_FRAMEWORK_PATH).get("lower_priority") or {}
+        families = frozenset(str(f).strip().lower() for f in rule.get("role_families") or [] if str(f).strip())
+        patterns = [str(p) for p in rule.get("title_patterns") or [] if str(p).strip()]
+        return families, re.compile("|".join(f"(?:{p})" for p in patterns), re.I) if patterns else None
+    except Exception:
+        return frozenset(), None
+
+
+def lower_priority_check(conn) -> Callable[[dict], bool]:
+    """Says whether a card ranks last within its tier (CARD-7): its title or
+    subject matches a `lower_priority` pattern, or the required-skills pass
+    put its job description in a `lower_priority` role family."""
+    families, title_re = _lower_priority_rule()
+    keys: frozenset[str] = frozenset()
+    if families:
+        marks = ",".join("?" * len(families))
+        keys = frozenset(
+            r[0]
+            for r in conn.execute(
+                f"SELECT job_key FROM lead_skill_extractions WHERE lower(role_family) IN ({marks})",
+                sorted(families),
+            )
+        )
+
+    def check(item: dict) -> bool:
+        if (item.get("normalizedKey") or "") in keys:
+            return True
+        text = f"{item.get('title') or ''} {item.get('subject') or ''}"
+        return bool(title_re and title_re.search(text))
+
+    return check
+
+
 def annotate_today_order(
     *,
     clarify: list[dict],
@@ -1870,6 +2215,7 @@ def annotate_today_order(
     decide_apply: dict[str, list[dict]],
     dead_days: int = PROBABLY_DEAD_DAYS,
     direct_keys: frozenset[str] = frozenset(),
+    lower_priority: Callable[[dict], bool] | None = None,
 ) -> None:
     """Stamp `todayTier` / `todayLabel` / `todayRank` on every active item so
     the UI's single list reads as "what to do next, in order" across stages.
@@ -1879,8 +2225,9 @@ def annotate_today_order(
     ready for a waiting recruiter (résumé asks first) → recruiter waiting for
     a reply → follow-up due → decide → sent and waiting → decline (dealbreaker) →
     probably dead (silent `dead_days`+ or stale active status). Within a
-    tier, leads in `direct_keys` (direct recruiter outreach) come first,
-    then the better match.
+    tier, cards `lower_priority` says yes to (data engineering leads, Shawn
+    2026-12-07) come after every other card. Then leads in `direct_keys`
+    (direct recruiter outreach) come first, then the better match.
     """
     ranked: list[tuple[tuple, dict]] = []
 
@@ -1891,7 +2238,9 @@ def annotate_today_order(
         # same tier, including a direct-recruiter pitch (CARD-17).
         answered = 0 if item.get("theirReply") else 1
         direct = 0 if item.get("normalizedKey") in direct_keys else 1
-        ranked.append(((tier, answered, direct, *sub), item))
+        lowered = 1 if lower_priority is not None and lower_priority(item) else 0
+        item["lowerPriority"] = bool(lowered)
+        ranked.append(((tier, lowered, answered, direct, *sub), item))
 
     for item in clarify:
         if item.get("dealbreaker"):
@@ -2240,6 +2589,7 @@ def build_workflow_payload(
         if (
             item.get("stage") == "clarify"
             and not item.get("postDecline")
+            and not item.get("afterSkip")
             and str(item.get("nextAction") or "").startswith("YOUR ACTION:")
         ):
             item["nextAction"] = _next_action_clarify(
@@ -2251,6 +2601,7 @@ def build_workflow_payload(
                 routes=item["replyPlan"]["routes"],
                 dealbreaker=item.get("dealbreaker") or "",
                 their_reply=bool(item.get("theirReply")),
+                low_match=bool(item.get("lowMatch")),
             )
     from job_tracker.pipeline.llm_reply import apply_llm_drafts
 
@@ -2261,6 +2612,7 @@ def build_workflow_payload(
         wait_schedule=wait_schedule,
         decide_apply=decide_apply,
         direct_keys=direct_outreach_keys(conn),
+        lower_priority=lower_priority_check(conn),
     )
 
     archived_leads = _list_archived_leads(conn, age_days_fn=age_days_fn, now=now)

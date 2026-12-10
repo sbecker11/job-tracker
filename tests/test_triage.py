@@ -490,3 +490,23 @@ def test_link_only_digest_fallback_caps_roles_evaluated_by_confidence(tmp_path):
     assert len(eval_client.calls) == 1
     # 3 complete roles found but capped to 1 — there may be more left out.
     assert result.extraction_complete is False
+
+
+def test_a_posting_on_file_under_another_company_spelling_keeps_that_leads_names(tmp_path):
+    """MAT-8: the role takes the stored lead's names before the package folder
+    is chosen, so the mail refreshes that lead and no second lead appears."""
+    first = triage.triage_message(_single_jd_message(), resolve_full_jd=False, generate=False, output_root=tmp_path)
+    title = first.roles[0].lead.title
+    conn = connect(tmp_path / "leads.db")
+    stored = JobLead(company="Acme Group", title=title, source_message_id="m0", source_label="linkedin_message")
+    upsert_lead(conn, stored)
+
+    result = triage.triage_message(
+        _single_jd_message(), resolve_full_jd=False, generate=False, output_root=tmp_path, conn=conn
+    )
+
+    lead = result.roles[0].lead
+    assert (lead.company, lead.title) == ("Acme Group", title)
+    assert upsert_lead(conn, lead) is False
+    assert conn.execute("SELECT COUNT(*) FROM job_leads").fetchone()[0] == 1
+    conn.close()

@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 from job_tracker.pipeline.card_patch import spawn_card_refresh
+from job_tracker.pipeline.conversations import FillReplyError, fill_inferred_reply
 from job_tracker.pipeline.models import LEAD_STAGES, JobConversation
 from job_tracker.pipeline.store import (
     MARKED_SENT_PREFIX,
@@ -48,7 +49,13 @@ def main(argv: list[str] | None = None) -> int:
         choices=("linkedin", "email", "sms", "other"),
         help="Also log --sent-message as an outbound message on this channel (restarts the wait clock)",
     )
-    ap.add_argument("--sent-message", default="", help="Text Shawn sent (with --sent-channel)")
+    ap.add_argument("--sent-message", default="", help="Text Shawn sent (with --sent-channel or --fill-reply)")
+    ap.add_argument(
+        "--fill-reply",
+        type=int,
+        help="job_conversations.id of an inferred LinkedIn reply (TURN-6): store --sent-message on that row "
+        "instead of logging a new message. The status and the wait clock are left alone",
+    )
     ap.add_argument("--contact-name", default="", help="Save a contact found by hand (Search for sender)")
     ap.add_argument("--contact-email", default="")
     ap.add_argument("--contact-phone", default="")
@@ -64,8 +71,8 @@ def main(argv: list[str] | None = None) -> int:
         "linkedin_url": args.contact_linkedin,
     }
     saving_contact = any(v.strip() for v in contact.values())
-    if not args.status and not saving_contact:
-        ap.error("give --status, or contact details to save")
+    if not args.status and not saving_contact and args.fill_reply is None:
+        ap.error("give --status, contact details to save, or --fill-reply")
 
     if not Path(args.db).exists():
         print(f"No leads DB found at {args.db}.", file=sys.stderr)
@@ -84,6 +91,19 @@ def main(argv: list[str] | None = None) -> int:
         print("--sent-channel needs --sent-message.", file=sys.stderr)
         conn.close()
         return 1
+
+    if args.fill_reply is not None:
+        try:
+            fill_inferred_reply(conn, args.key, args.fill_reply, args.sent_message)
+        except FillReplyError as exc:
+            print(str(exc), file=sys.stderr)
+            conn.close()
+            return 1
+        append_lead_note(conn, args.key, "Text pasted in for an inferred LinkedIn reply")
+        print(f"{row['title']!r} @ {row['company']!r}: reply text recorded")
+        conn.close()
+        spawn_card_refresh(args.db, args.key)
+        return 0
 
     if saving_contact:
         save_lead_contact(conn, args.key, role=args.contact_role, **contact)
