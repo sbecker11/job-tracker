@@ -19,13 +19,10 @@ import sqlite3
 import zipfile
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote
 
 from job_tracker.email.imap_reader import ImapAccount, connect as imap_connect, fetch_message
 from job_tracker.pipeline.folder_url import smb_folder_url
 from job_tracker.pipeline.store import recruiter_contacts
-
-HOSTINGER_MAILBOX_BASE = "https://mail.hostinger.com/0/mailboxes"
 
 # Fallback if IMAP LIST fails. The live search walks every folder.
 FIND_MAIL_FOLDERS = (
@@ -63,12 +60,6 @@ _LEAD_TABLES: tuple[tuple[str, str], ...] = (
 
 def digits_only(value: str) -> str:
     return re.sub(r"\D", "", value or "")
-
-
-def hostinger_mailbox_url(folder: str) -> str:
-    """Deep-link Hostinger webmail to an IMAP folder (unencoded dots, like the UI)."""
-    folder = (folder or "INBOX").strip()
-    return f"{HOSTINGER_MAILBOX_BASE}/{quote(folder, safe='._-')}"
 
 
 def lead_href(normalized_key: str) -> str:
@@ -143,7 +134,6 @@ def _hit(
         "contact_name": contact_name or "",
         "status": status or "",
         "match_fields": list(match_fields or []),
-        "hostinger_url": hostinger_mailbox_url(folder) if folder else "",
         "lead_href": lead_href(job_key) if job_key else "",
     }
 
