@@ -226,3 +226,177 @@ def test_move_message_uses_uid_copy_and_store():
     assert any(c[0] == "uid" and c[1] == "STORE" and c[2][0] == "5" for c in conn.calls)
     assert ("expunge",) in conn.calls
     assert not any(c[0] in {"copy", "store", "fetch", "search"} for c in conn.calls)
+
+
+class _ExpungeRenumberMailbox:
+    """Hostinger/Dovecot-shaped stub: sequence numbers renumber after EXPUNGE; UIDs do not.
+
+    Reproduces the PR #6 bug: SEARCH returns seq 1..N, mid-run move+EXPUNGE invalidates
+    later seq numbers → ``Invalid messageset``, while the same messages stay reachable by UID.
+    """
+
+    def __init__(self, uids: list[int]):
+        # mailbox order = ascending sequence; values are stable UIDs
+        self._uids = list(uids)
+        self.deleted: set[int] = set()
+        self.calls: list[tuple] = []
+
+    def select(self, folder):
+        self.calls.append(("select", folder))
+        return "OK", [str(len(self._uids)).encode()]
+
+    def search(self, charset, *criteria):
+        self.calls.append(("search", charset, criteria))
+        seqs = b" ".join(str(i).encode() for i in range(1, len(self._uids) + 1))
+        return "OK", [seqs]
+
+    def fetch(self, messageset, parts):
+        self.calls.append(("fetch", messageset, parts))
+        try:
+            seq = int(messageset)
+        except (TypeError, ValueError) as exc:
+            raise imaplib.IMAP4.error(
+                "FETCH command error: BAD [b'Error in IMAP command FETCH: Invalid messageset']"
+            ) from exc
+        if seq < 1 or seq > len(self._uids):
+            raise imaplib.IMAP4.error(
+                "FETCH command error: BAD [b'Error in IMAP command FETCH: Invalid messageset "
+                "(0.001 + 0.000 secs).']"
+            )
+        uid = self._uids[seq - 1]
+        return "OK", [(f"{seq} (RFC822 {{n}}".encode(), _RAW_PLAIN_MESSAGE)]
+
+    def uid(self, command, *args):
+        command = command.upper()
+        self.calls.append(("uid", command, args))
+        if command == "SEARCH":
+            payload = b" ".join(str(u).encode() for u in self._uids)
+            return "OK", [payload]
+        if command == "FETCH":
+            uid = int(args[0])
+            if uid not in self._uids:
+                raise imaplib.IMAP4.error(
+                    "FETCH command error: BAD [b'Error in IMAP command FETCH: Invalid messageset "
+                    "(0.001 + 0.000 secs).']"
+                )
+            return "OK", [(f"1 (UID {uid} RFC822 {{n}}".encode(), _RAW_PLAIN_MESSAGE)]
+        if command == "COPY":
+            uid = int(args[0])
+            if uid not in self._uids:
+                raise imaplib.IMAP4.error(
+                    "COPY command error: BAD [b'Error in IMAP command COPY: Invalid messageset']"
+                )
+            return "OK", [None]
+        if command == "STORE":
+            uid = int(args[0])
+            if uid not in self._uids:
+                raise imaplib.IMAP4.error(
+                    "STORE command error: BAD [b'Error in IMAP command STORE: Invalid messageset']"
+                )
+            self.deleted.add(uid)
+            return "OK", [None]
+        raise AssertionError(f"unexpected UID command {command}")
+
+    def create(self, folder):
+        self.calls.append(("create", folder))
+        return "OK", [b"Completed"]
+
+    def expunge(self):
+        self.calls.append(("expunge",))
+        self._uids = [u for u in self._uids if u not in self.deleted]
+        self.deleted.clear()
+        return "OK", [None]
+
+
+def test_sequence_fetch_after_expunge_fails_while_uid_path_succeeds():
+    """Classic Hostinger failure: seq snapshot goes stale after EXPUNGE; UIDs stay valid."""
+    mailbox = _ExpungeRenumberMailbox([101, 102, 103])
+
+    # Pre-fix mistaken path: SEARCH returns sequence numbers 1 2 3.
+    status, data = mailbox.search(None, "ALL")
+    assert status == "OK"
+    seq_snapshot = data[0].split()
+    assert seq_snapshot == [b"1", b"2", b"3"]
+
+    # Mid-run move of the first message EXPUNGEs it → sequences renumber.
+    move_message(mailbox, "101", from_folder="INBOX", to_folder="INBOX.JobTracker.SKIP")
+    assert mailbox._uids == [102, 103]
+
+    # Stale sequence "3" from the original SEARCH is now Invalid messageset.
+    with pytest.raises(imaplib.IMAP4.error, match="Invalid messageset"):
+        mailbox.fetch(seq_snapshot[2].decode(), "(RFC822)")
+
+    # UID path (what list_message_uids + fetch_message use) still reaches remaining mail.
+    remaining = list_message_uids(mailbox, folder="INBOX", criteria="ALL")
+    assert remaining == ["102", "103"]
+    for uid in remaining:
+        message = fetch_message(mailbox, uid, folder="INBOX")
+        assert message.from_address == "cole@crbworkforce.com"
+
+
+def test_mid_run_move_expunge_does_not_break_later_uid_fetches():
+    """Triage loop shape: move+EXPUNGE uid 101, then still UID-FETCH 102/103."""
+    mailbox = _ExpungeRenumberMailbox([101, 102, 103])
+    uids = list_message_uids(mailbox, folder="INBOX")
+    assert uids == ["101", "102", "103"]
+
+    move_message(mailbox, uids[0], from_folder="INBOX", to_folder="INBOX.JobTracker.PURSUE")
+    later = [fetch_message(mailbox, uid, folder="INBOX") for uid in uids[1:]]
+    assert [m.id for m in later] == ["imap:<abc123@crbworkforce.com>", "imap:<abc123@crbworkforce.com>"]
+    assert not any(c[0] in {"search", "fetch", "copy", "store"} for c in mailbox.calls)
+
+
+def test_fetch_message_rejects_zero_and_empty_uid():
+    conn = _FakeImap()
+    with pytest.raises(ImapMessageGoneError, match="not a valid messageset"):
+        fetch_message(conn, "0", folder="INBOX")
+    with pytest.raises(ImapMessageGoneError, match="not a valid messageset"):
+        fetch_message(conn, "", folder="INBOX")
+
+
+def test_fetch_message_non_messageset_imap_error_propagates():
+    conn = _FakeImap(fetch_error=imaplib.IMAP4.error("FETCH command error: BAD [b'Server busy']"))
+    with pytest.raises(imaplib.IMAP4.error, match="Server busy"):
+        fetch_message(conn, "5", folder="INBOX")
+
+
+def test_move_message_invalid_messageset_on_copy_is_gone():
+    conn = _FakeImap(
+        fetch_error=None,
+    )
+    # Override uid COPY to raise Invalid messageset (gone before copy).
+    original_uid = conn.uid
+
+    def uid(command, *args):
+        if command.upper() == "COPY":
+            raise imaplib.IMAP4.error(
+                "COPY command error: BAD [b'Error in IMAP command COPY: Invalid messageset']"
+            )
+        return original_uid(command, *args)
+
+    conn.uid = uid  # type: ignore[method-assign]
+    with pytest.raises(ImapMessageGoneError, match="gone before copy"):
+        move_message(conn, "5", from_folder="INBOX", to_folder="INBOX.JobTracker.SKIP")
+
+
+def test_move_message_store_invalid_messageset_after_copy_is_ok():
+    """Copied OK but source UID already gone on STORE — treat as successfully moved."""
+    conn = _FakeImap()
+    original_uid = conn.uid
+
+    def uid(command, *args):
+        if command.upper() == "STORE":
+            raise imaplib.IMAP4.error(
+                "STORE command error: BAD [b'Error in IMAP command STORE: Invalid messageset']"
+            )
+        return original_uid(command, *args)
+
+    conn.uid = uid  # type: ignore[method-assign]
+    move_message(conn, "5", from_folder="INBOX", to_folder="INBOX.JobTracker.SKIP")
+    assert ("expunge",) not in conn.calls
+
+
+def test_move_message_rejects_zero_uid():
+    conn = _FakeImap()
+    with pytest.raises(ImapMessageGoneError, match="not a valid messageset"):
+        move_message(conn, "0", from_folder="INBOX", to_folder="INBOX.JobTracker.SKIP")
