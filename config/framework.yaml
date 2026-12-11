@@ -257,6 +257,24 @@ skills:
     weight: 2
   - keyword: "\\bathena\\b"
     weight: 1
+  # s3-file-intake portfolio project (github.com/sbecker11/s3-file-intake),
+  # deployed 2026-12-10: AWS SAM, Step Functions, EventBridge, SQS/SNS,
+  # API Gateway, DynamoDB. Single project, so weight 1. sqs/sns/dynamodb
+  # moved here from generic_tech_vocabulary to avoid double-counting.
+  - keyword: "\\baws sam\\b|serverless application model"
+    weight: 1
+  - keyword: "step functions"
+    weight: 1
+  - keyword: "eventbridge"
+    weight: 1
+  - keyword: "api gateway"
+    weight: 1
+  - keyword: "\\bsqs\\b"
+    weight: 1
+  - keyword: "\\bsns\\b"
+    weight: 1
+  - keyword: "dynamodb"
+    weight: 1
 
   # Broader / domain signal (weight 1)
   - keyword: "flyway"
@@ -332,7 +350,6 @@ generic_tech_vocabulary:
   - keyword: "mongodb"
   - keyword: "\\bredis\\b"
   - keyword: "cassandra"
-  - keyword: "dynamodb"
   - keyword: "elasticsearch"
   - keyword: "\\bsqlite\\b"
   - keyword: "\\boracle\\b"
@@ -365,8 +382,6 @@ generic_tech_vocabulary:
   - keyword: "databricks"
   - keyword: "kafka"
   - keyword: "rabbitmq"
-  - keyword: "\\bsqs\\b"
-  - keyword: "\\bsns\\b"
   - keyword: "pub/sub"
   - keyword: "tensorflow"
   - keyword: "\\bkeras\\b"
