@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from job_tracker.scoring.scorer import score_jd, should_run_llm_review
 
 
@@ -242,3 +244,44 @@ def test_eval5_keywords_do_not_misfire():
     assert "java" not in js.matched_skills
     assert "java" in score_jd("Java 21, Spring Boot, AWS, Kafka, PostgreSQL, Python.").matched_skills
     assert _clean_keyword_label(r"(?-i:\bGo\b)(?![- ](?:live|to)\b)") == "Go"
+
+
+# 2026-12-10 (CLAUDE.md §3): PHP reinstated; Salesforce and onsite in Salt Lake City added.
+def test_php_stack_is_load_bearing_dealbreaker():
+    result = score_jd("Senior PHP Developer\nBuild and maintain our PHP 8 / Laravel services.")
+    assert any(h.id == "php" and h.load_bearing for h in result.dealbreaker_hits)
+
+
+def test_salesforce_platform_role_is_load_bearing_dealbreaker():
+    result = score_jd("Salesforce Developer\nBuild Apex triggers and Lightning Web Components on Salesforce.")
+    assert any(h.id == "salesforce" and h.load_bearing for h in result.dealbreaker_hits)
+
+
+def test_single_salesforce_integration_mention_is_not_load_bearing():
+    result = score_jd("Senior Python Engineer\nBuild APIs on AWS; one service syncs leads to Salesforce.")
+    assert not any(h.id == "salesforce" and h.load_bearing for h in result.dealbreaker_hits)
+
+
+@pytest.mark.parametrize(
+    "jd",
+    [
+        "Senior Data Engineer\nLocation: Salt Lake City, UT (Onsite)",
+        "Senior Engineer\nThis is a hybrid role in our Salt Lake City office, three days a week.",
+        "Senior Engineer\nMust work onsite in SLC.",
+    ],
+)
+def test_onsite_or_hybrid_in_salt_lake_city_is_dealbreaker(jd):
+    result = score_jd(jd)
+    assert any(h.id == "onsite_salt_lake_city" and h.load_bearing for h in result.dealbreaker_hits)
+
+
+@pytest.mark.parametrize(
+    "jd",
+    [
+        "Senior Engineer\nLocation: Lehi, UT (Onsite)",
+        "Senior Engineer\nFully remote. Our headquarters are in Salt Lake City, with optional onsite events.",
+    ],
+)
+def test_lehi_onsite_or_fully_remote_slc_company_is_not_slc_dealbreaker(jd):
+    result = score_jd(jd)
+    assert not any(h.id == "onsite_salt_lake_city" for h in result.dealbreaker_hits)

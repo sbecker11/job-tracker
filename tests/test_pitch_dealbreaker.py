@@ -58,7 +58,6 @@ def test_out_of_state_onsite_location_is_a_dealbreaker(text):
     "text",
     [
         "Location: Lehi, UT - Onsite",
-        "Location: Salt Lake City, Utah (Onsite)",
         "Location: Denver, CO - Onsite/Hybrid",
         "Location: Remote",
         "Mostly remote with occasional onsite team days.",
@@ -142,3 +141,17 @@ def test_full_render_has_the_llm_write_open_replies(tmp_path: Path, monkeypatch)
     assert clarify["gmail:open"]["draftSource"] == "llm"
     assert "considered for this contract role" in clarify["gmail:open"]["draftReply"]
     assert clarify["gmail:onsite"]["draftSource"] == "template"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Location: Salt Lake City, Utah (Onsite)",
+        "Location: Salt Lake City, UT - Hybrid",
+    ],
+)
+def test_salt_lake_city_onsite_or_hybrid_is_a_dealbreaker(text):
+    # CLAUDE.md §3, 2026-12-10: the Lehi–SLC commute runs 60–90 minutes.
+    hit = pitch_dealbreaker(text, recruiter_name="Deepak Kumar")
+    assert hit is not None
+    assert "Salt Lake City" in hit.label

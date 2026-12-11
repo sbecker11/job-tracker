@@ -13,7 +13,7 @@ candidate:
   name: "Shawn Becker"
   positioning: "Senior individual-contributor track"
   compensation_floor:
-    contract_hourly_w2_usd: 70
+    contract_hourly_w2_usd: 60  # CLAUDE.md §2, lowered from 75 on 2026-12-10
     permanent_base_usd: 115000
 
 # Structural / stack dealbreakers (CLAUDE.md §3). "keywords" are matched
@@ -108,6 +108,34 @@ dealbreakers:
       - "(eastern|east coast|\\b(?-i:EST|EDT|ET))\\s*(time\\s*)?\\(?(business|working|work|core|office)\\s*hours"
     min_hits: 1
     verdict: "Dealbreaker — remote but restricted to Eastern time zone / hours"
+  - id: php
+    label: "PHP as load-bearing requirement"
+    # Reinstated 2026-12-10 (CLAUDE.md §3, Shawn); withdrawn 2026-11-25.
+    # The ~1 year at Greenseed stays a fact; do not feature PHP when tailoring.
+    keywords: ["\\bphp\\b", "\\blaravel\\b", "\\bsymfony\\b"]
+    min_hits: 1
+    verdict: "Dealbreaker if load-bearing"
+  - id: salesforce
+    label: "Salesforce as load-bearing requirement"
+    # Added 2026-12-10 (CLAUDE.md §3, Shawn): Salesforce development, admin,
+    # DevOps or platform work. Two hits, because "integrates with Salesforce"
+    # or a customer list naming Salesforce is not load-bearing.
+    keywords: ["salesforce", "\\bapex\\b", "lightning web components", "\\bsfdc\\b", "\\bvisualforce\\b"]
+    min_hits: 2
+    verdict: "Dealbreaker if load-bearing"
+  - id: onsite_salt_lake_city
+    label: "Onsite or hybrid in Salt Lake City"
+    # Added 2026-12-10 (CLAUDE.md §3, Shawn): the Lehi–SLC commute runs
+    # 60–90 minutes. onsite_only's skip_if clears any Utah site, so Salt Lake
+    # City needs its own rule. Hybrid counts: it still means the commute.
+    keywords:
+      - "(on-?site|in-office|in office|in the office|hybrid)[^.\\n]{0,80}\\bsalt lake city\\b"
+      - "\\bsalt lake city\\b[^.\\n]{0,80}(on-?site|in-office|in office|hybrid)"
+      - "\\bSLC\\b[^.\\n]{0,40}(on-?site|in-office|in office|hybrid)"
+      - "(on-?site|in-office|in office|hybrid)[^.\\n]{0,40}\\bSLC\\b"
+    min_hits: 1
+    skip_if: "\\b(fully|100%|completely) remote\\b"
+    verdict: "Dealbreaker — onsite or hybrid in Salt Lake City (60–90 min commute)"
 
 # Explicitly NOT a dealbreaker (CLAUDE.md §3) — never flagged.
 # Documentation for humans + LLM-facing sync; the keyword scorer only
@@ -148,13 +176,12 @@ not_dealbreakers:
       Evaluation/targeting only — never write citizenship or sponsorship
       status into résumé/cover letter (CLAUDE.md §4 rule 11). Added
       2026-07-16 after Magnet Forensics was incorrectly gated to REVIEW.
-  - id: php
-    label: "PHP as load-bearing requirement"
-    keywords: ["\\bphp\\b"]
+
+  - id: direct_1099
+    label: "1099 direct-to-individual"
     note: >-
-      NOT a concern as of 2026-11-25 — ~1 year PHP at Greenseed LLC
-      (front-end FSBO reports app). Do not invent more PHP than that
-      engagement. Withdrawn as a dealbreaker the same day.
+      Fit, not a concern (CLAUDE.md §3, 2026-07-09): paid personally with no
+      corporate entity. Distinct from C2C, which stays a structural mismatch.
 
 # Skills vocabulary pulled from CLAUDE.md §8 (portfolio projects) and §9
 # (technical anchors by engagement), weighted toward the most current stack

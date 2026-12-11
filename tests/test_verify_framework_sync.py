@@ -12,7 +12,7 @@ _CLAUDE_FIXTURE = """\
 ## 2. Targeting Parameters
 
 **Compensation floor (internal only — never write into materials):**
-- Contract: **$75/hr W2** minimum
+- Contract: **$60/hr W2** minimum
 - Permanent: **~$115K base** minimum
 
 ## 3. Dealbreakers — auto-flag before writing anything
@@ -26,10 +26,12 @@ _CLAUDE_FIXTURE = """\
 | **.NET / C#** as load-bearing requirement | Dealbreaker |
 | **Onsite-only, not in/near Lehi, UT** | Dealbreaker |
 | **Remote, but must be located in the Eastern time zone** | Dealbreaker |
+| **Salesforce** as load-bearing requirement | Dealbreaker |
+| **Onsite in Salt Lake City** | Dealbreaker |
 | **W2-only** | NOT a concern |
 | **1099 direct-to-individual** | NOT a concern |
 | **US citizen required** | NOT a concern |
-| **PHP** as load-bearing requirement | NOT a concern |
+| **PHP** as load-bearing requirement | Dealbreaker |
 
 ## 4. House Rules
 """
@@ -39,7 +41,7 @@ def _minimal_framework() -> dict:
     return {
         "candidate": {
             "compensation_floor": {
-                "contract_hourly_w2_usd": 75,
+                "contract_hourly_w2_usd": 60,
                 "permanent_base_usd": 115000,
             }
         },
@@ -51,11 +53,13 @@ def _minimal_framework() -> dict:
             {"id": "dotnet", "label": ".NET", "keywords": [".net"]},
             {"id": "onsite_only", "label": "Onsite", "keywords": ["onsite only"]},
             {"id": "eastern_time_required", "label": "Eastern time", "keywords": ["eastern time"]},
+            {"id": "php", "label": "PHP", "keywords": ["php"]},
+            {"id": "salesforce", "label": "Salesforce", "keywords": ["salesforce"]},
+            {"id": "onsite_salt_lake_city", "label": "SLC onsite", "keywords": ["salt lake city"]},
         ],
         "not_dealbreakers": [
             {"id": "w2_only", "label": "W2-only"},
             {"id": "us_citizen_or_no_sponsorship", "label": "US citizen"},
-            {"id": "php", "label": "PHP", "keywords": ["php"]},
         ],
         "skills": [{"keyword": "python", "weight": 3}],
     }

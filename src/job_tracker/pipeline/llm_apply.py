@@ -1341,8 +1341,8 @@ def render_resume(
     apply_template_styles(doc)
     doc.add_heading(CANDIDATE_NAME, level=1)
     doc.add_paragraph(resume.get("positioning_line") or "Senior Software Engineer & Independent Consultant")
-    # Résumé header includes phone per CLAUDE.md §1 (same contact line as cover letter).
-    add_muted_contact_line(doc, [CANDIDATE_EMAIL, CANDIDATE_PHONE, CANDIDATE_LINKEDIN, CANDIDATE_GITHUB])
+    # CLAUDE.md §1: the résumé header omits the phone; only the cover letter carries it.
+    add_muted_contact_line(doc, [CANDIDATE_EMAIL, CANDIDATE_LINKEDIN, CANDIDATE_GITHUB])
 
     if resume.get("summary"):
         doc.add_heading("Summary", level=2)

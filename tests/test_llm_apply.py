@@ -629,7 +629,7 @@ def test_render_cover_letter_includes_phone_and_salutation(tmp_path):
     assert "Body paragraph." in full_text
 
 
-def test_render_resume_includes_phone_and_renames_spexture_subsections(tmp_path):
+def test_render_resume_omits_phone_and_renames_spexture_subsections(tmp_path):
     resume = {
         "positioning_line": "Senior Software Engineer",
         "experience": [
@@ -648,7 +648,8 @@ def test_render_resume_includes_phone_and_renames_spexture_subsections(tmp_path)
     path = llm_apply.render_resume(resume, company="Acme", title="Engineer", out_dir=tmp_path)
     doc = Document(path)
     full_text = "\n".join(p.text for p in doc.paragraphs)
-    assert llm_apply.CANDIDATE_PHONE in full_text
+    assert llm_apply.CANDIDATE_PHONE not in full_text  # CLAUDE.md §1
+    assert llm_apply.CANDIDATE_EMAIL in full_text
     assert "Spexture Portfolio Projects" in full_text
     assert "Spexture Client Engagements" in full_text
     assert "\nPortfolio Projects\n" not in f"\n{full_text}\n"

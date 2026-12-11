@@ -161,6 +161,7 @@ def terms_changed(code: str, reply_text: str) -> bool:
 # review. C2C-only gets the clarifier instead (DRAFT-8): a W2 option often exists.
 _PITCH_DEALBREAKERS = {
     "onsite_only": ("location", ""),
+    "onsite_salt_lake_city": ("location", ""),
 }
 
 

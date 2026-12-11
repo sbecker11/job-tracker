@@ -30,6 +30,10 @@ _DEALBREAKER_MARKERS: dict[str, tuple[str, ...]] = {
     "dotnet": (".net", "c#"),
     "onsite_only": ("onsite-only", "onsite only"),
     "eastern_time_required": ("eastern time",),
+    # 2026-12-10: reinstated (Shawn); salesforce and SLC onsite added the same day.
+    "php": ("php",),
+    "salesforce": ("salesforce",),
+    "onsite_salt_lake_city": ("onsite in salt lake city",),
 }
 
 _NOT_DEALBREAKER_MARKERS: dict[str, tuple[str, ...]] = {
@@ -39,8 +43,6 @@ _NOT_DEALBREAKER_MARKERS: dict[str, tuple[str, ...]] = {
         "without sponsorship",
         "authorized to work",
     ),
-    # 2026-11-25: ~1 year PHP at Greenseed — withdrawn as dealbreaker
-    "php": ("php",),
 }
 
 # Documented in CLAUDE §3 but not encoded as a framework not_dealbreaker row yet.

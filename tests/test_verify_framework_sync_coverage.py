@@ -37,10 +37,12 @@ _PROFILE = """\
 | **.NET / C#** as load-bearing requirement | stop |
 | **Onsite-only** | stop |
 | **Must be in the Eastern time zone** | stop |
+| **Salesforce** as load-bearing requirement | stop |
+| **Onsite in Salt Lake City** | stop |
 | **W2-only** | fine |
 | **1099 direct-to-individual** | fine |
 | **US citizen required** | fine |
-| **PHP** as load-bearing requirement | fine |
+| **PHP** as load-bearing requirement | stop |
 
 ## 4. House Rules
 
@@ -53,12 +55,22 @@ def _framework() -> dict:
         "candidate": {"compensation_floor": {"contract_hourly_w2_usd": 50, "permanent_base_usd": 100000}},
         "dealbreakers": [
             {"id": i, "label": i}
-            for i in ("c2c_only", "golang", "django", "angular", "dotnet", "onsite_only", "eastern_time_required")
+            for i in (
+                "c2c_only",
+                "golang",
+                "django",
+                "angular",
+                "dotnet",
+                "onsite_only",
+                "eastern_time_required",
+                "php",
+                "salesforce",
+                "onsite_salt_lake_city",
+            )
         ],
         "not_dealbreakers": [
             {"id": "w2_only", "label": "W2-only"},
             {"id": "us_citizen_or_no_sponsorship", "label": "US citizen"},
-            {"id": "php", "label": "PHP"},
             {"id": "direct_1099", "label": "1099 direct-to-individual"},
         ],
         "skills": [{"keyword": "python", "weight": 3}],
@@ -84,7 +96,7 @@ def test_aligned_files_have_no_errors_or_warnings(files):
 
     assert result["ok"] is True
     assert result["errors"] == [] and result["warnings"] == []
-    assert result["notDealbreakerIds"] == ["direct_1099", "php", "us_citizen_or_no_sponsorship", "w2_only"]
+    assert result["notDealbreakerIds"] == ["direct_1099", "us_citizen_or_no_sponsorship", "w2_only"]
 
 
 def test_missing_profile_file_is_an_error(tmp_path: Path, files):
@@ -127,12 +139,12 @@ def test_dealbreaker_missing_from_the_profile_is_an_error(files):
 
 def test_not_dealbreaker_missing_from_the_framework_is_an_error(files):
     data = _framework()
-    data["not_dealbreakers"] = [d for d in data["not_dealbreakers"] if d["id"] != "php"]
+    data["not_dealbreakers"] = [d for d in data["not_dealbreakers"] if d["id"] != "w2_only"]
     fw, md = files(data)
 
     result = verify_framework_sync(framework_path=fw, claude_path=md)
 
-    assert "framework.yaml missing not_dealbreaker id 'php'" in result["errors"]
+    assert "framework.yaml missing not_dealbreaker id 'w2_only'" in result["errors"]
 
 
 def test_not_dealbreaker_missing_from_the_profile_is_an_error(files):
