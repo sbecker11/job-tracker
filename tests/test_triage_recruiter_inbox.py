@@ -816,3 +816,85 @@ def test_triage_pass_verdict_keeps_lead_with_unanswered_personal_message(monkeyp
     conn.close()
     assert row["status"] == "new"
     assert PASS_KEPT_NOTE in (row["notes"] or "")
+
+
+def _self_forward_msg() -> EmailMessage:
+    return EmailMessage(
+        id="fwd-1",
+        from_address="Shawn Becker <scbboston@gmail.com>",
+        subject="Fwd: Data Engineer — Salt Lake City",
+        body_plain="> Begin forwarded message:\n> From: Alerts <alerts@board.example>\n",
+        label_ids=["INBOX"],
+    )
+
+
+def _gmail_writes(monkeypatch) -> list[tuple]:
+    writes: list[tuple] = []
+    monkeypatch.setattr(triage_cli.gmail_writer, "get_or_create_label", lambda service, label: f"id-{label}")
+    monkeypatch.setattr(triage_cli.gmail_writer, "find_label_id", lambda *a, **k: None)
+    monkeypatch.setattr(triage_cli.gmail_writer, "label_and_archive", lambda *a, **k: writes.append(a))
+    return writes
+
+
+def test_offline_run_leaves_a_self_forward_for_the_live_run(monkeypatch, mock_gmail, tmp_path: Path, capsys):
+    db = tmp_path / "leads.db"
+    writes = _gmail_writes(monkeypatch)
+    monkeypatch.setattr(triage_cli, "list_message_ids", lambda *a, **k: ["fwd-1"])
+    monkeypatch.setattr(triage_cli, "fetch_message", lambda *a, **k: _self_forward_msg())
+    monkeypatch.setattr(triage_cli, "triage_message", lambda *a, **k: pytest.fail("not routed as a digest"))
+    monkeypatch.setattr(triage_cli, "triage_self_forward", lambda *a, **k: pytest.fail("needs a live run"))
+
+    assert triage_main(["--db", str(db), "--offline", "--no-generate"]) == 0
+
+    captured = capsys.readouterr()
+    assert "[FORWARD]" in captured.out
+    assert "1 forward(s) from Shawn left for the next live run" in captured.err
+    assert writes == []
+    conn = connect(db)
+    assert conn.execute("SELECT COUNT(*) FROM processed_messages").fetchone()[0] == 0
+    conn.close()
+
+
+def test_live_self_forward_with_a_pass_verdict_stays_open(monkeypatch, mock_gmail, tmp_path: Path, capsys):
+    db = tmp_path / "leads.db"
+    writes = _gmail_writes(monkeypatch)
+    monkeypatch.setattr(triage_cli, "list_message_ids", lambda *a, **k: ["fwd-1"])
+    monkeypatch.setattr(triage_cli, "fetch_message", lambda *a, **k: _self_forward_msg())
+    monkeypatch.setattr(triage_cli, "triage_message", lambda *a, **k: pytest.fail("not routed as a digest"))
+    contact_calls: list[dict] = []
+    real_record = triage_cli.record_message_contact
+
+    def spy_record(*a, **k):
+        contact_calls.append(k)
+        return real_record(*a, **k)
+
+    monkeypatch.setattr(triage_cli, "record_message_contact", spy_record)
+    pick = _result(outcome=SKIP, mid="fwd-1", roles=[_role(verdict="pass")])
+    pick.is_pick = True
+    monkeypatch.setattr(triage_cli, "triage_self_forward", lambda *a, **k: pick)
+
+    assert triage_main(["--db", str(db)]) == 0
+
+    assert "kept open: Shawn forwarded this posting himself" in capsys.readouterr().out
+    assert contact_calls and contact_calls[0]["read_signature"] is False
+    assert len(writes) == 1
+    conn = connect(db)
+    assert conn.execute("SELECT status FROM job_leads").fetchone()["status"] == "new"
+    row = conn.execute("SELECT outcome, lead_keys FROM processed_messages WHERE message_id = 'fwd-1'").fetchone()
+    assert row["outcome"] == SKIP and "acme::software engineer" in row["lead_keys"]
+    conn.close()
+
+
+def test_unreadable_self_forward_is_reported(monkeypatch, mock_gmail, tmp_path: Path, capsys):
+    db = tmp_path / "leads.db"
+    _gmail_writes(monkeypatch)
+    monkeypatch.setattr(triage_cli, "list_message_ids", lambda *a, **k: ["fwd-1"])
+    monkeypatch.setattr(triage_cli, "fetch_message", lambda *a, **k: _self_forward_msg())
+
+    assert triage_main(["--db", str(db)]) == 0
+
+    assert "[ERROR] fwd-1: self-forward not read: no job listing found" in capsys.readouterr().err
+    conn = connect(db)
+    row = conn.execute("SELECT outcome FROM processed_messages WHERE message_id = 'fwd-1'").fetchone()
+    assert row["outcome"] == NEEDS_REVIEW
+    conn.close()

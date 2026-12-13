@@ -2285,6 +2285,12 @@ def is_own_sent_message(from_address: str, subject: str) -> bool:
     return is_own_address(from_address) and not _FORWARD_SUBJECT_RE.match(subject or "")
 
 
+def is_self_forward(from_address: str, subject: str) -> bool:
+    """A posting Shawn forwarded to himself ("Fwd:", "FW:") — his pick
+    (REQUIREMENTS ING-1c), never a reply."""
+    return is_own_address(from_address) and bool(_FORWARD_SUBJECT_RE.match(subject or ""))
+
+
 _EMAIL_FORMAT_RE = re.compile(r"^[\w.+'-]+@[\w-]+(?:\.[\w-]+)+$")
 _NOT_A_PERSON_RE = re.compile(
     r"(?i)(?:^|[._-])(press|media|careers?|jobs?|hr|info|support|help|privacy|legal|accommodations?|"

@@ -43,3 +43,12 @@ def test_own_address_never_becomes_a_contact_or_a_match(tmp_path: Path):
     conn.execute("INSERT INTO job_contacts (job_key, email) VALUES (?, ?)", (key, "scbboston@gmail.com"))
     assert find_job_by_contact_email(conn, "scbboston@gmail.com") is None
     conn.close()
+
+
+def test_self_forward_is_an_own_forward_only():
+    from job_tracker.pipeline.store import is_self_forward
+
+    assert is_self_forward("Shawn Becker <scbboston@gmail.com>", "Fwd: Data Engineer — Draper")
+    assert is_self_forward("shawn.becker@spexture.com", "FW: Data Engineer")
+    assert not is_self_forward("scbboston@gmail.com", "Re: Data Engineer")
+    assert not is_self_forward("recruiter@acme.example", "Fwd: Data Engineer")

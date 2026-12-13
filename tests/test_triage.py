@@ -510,3 +510,97 @@ def test_a_posting_on_file_under_another_company_spelling_keeps_that_leads_names
     assert upsert_lead(conn, lead) is False
     assert conn.execute("SELECT COUNT(*) FROM job_leads").fetchone()[0] == 1
     conn.close()
+
+
+# --- self-forwards: Shawn's own pick (ING-1c) ---------------------------------
+
+_SELF_FORWARD_BODY = (
+    "> Begin forwarded message:\n"
+    ">\n"
+    "> From: beBee Alerts <noreply@notification.bebee.com>\n"
+    "> Subject: Data Engineer — Salt Lake City\n"
+    ">\n"
+    "> ★ Best match\n"
+    "> Northwind Data\n"
+    "> Data Engineer\n"
+    "> Salt Lake City\n"
+    ">\n"
+    "> View role <https://jobs.example/northwind/data-engineer>\n"
+)
+
+
+def _self_forward(body: str = _SELF_FORWARD_BODY) -> EmailMessage:
+    return EmailMessage(
+        id="fwd-1",
+        from_address="Shawn Becker <scbboston@gmail.com>",
+        subject="Fwd: Data Engineer — Salt Lake City",
+        body_plain=body,
+    )
+
+
+def _fake_package(verdict: str):
+    from job_tracker.scoring.scorer import ScoreResult
+
+    return llm_apply.TwoTierPackageResult(no_llm_score=ScoreResult(match_pct=40.0, verdict=verdict))
+
+
+def test_self_forward_with_no_live_jd_is_a_review_needed_lead(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(triage, "resolve_jd_text", lambda *a, **k: calls.append(a) or ("", False, ""))
+    monkeypatch.setattr(triage, "generate_two_tier_package", lambda *a, **k: pytest.fail("no JD, nothing to score"))
+
+    result = triage.triage_self_forward(_self_forward(), output_root=tmp_path)
+
+    assert calls == [("Northwind Data", "Data Engineer")]
+    assert result.is_pick and result.classifier_label == triage.SELF_FORWARD_LABEL
+    assert result.outcome == triage.NEEDS_REVIEW
+    lead = result.roles[0].lead
+    assert (lead.company, lead.title, lead.verdict) == ("Northwind Data", "Data Engineer", "REVIEW NEEDED")
+    assert lead.apply_url == "https://jobs.example/northwind/data-engineer"
+    assert lead.source_label == "self-forward"
+    assert "his pick" in lead.rationale[0]
+
+
+@pytest.mark.parametrize("verdict, outcome", [("pursue", triage.PURSUE), ("review", triage.NEEDS_REVIEW), ("pass", triage.SKIP)])
+def test_self_forward_with_live_jd_is_scored_on_it(monkeypatch, tmp_path, verdict, outcome):
+    monkeypatch.setattr(triage, "resolve_jd_text", lambda *a, **k: ("Full JD from the ATS", True, "https://ats.example/1"))
+    scored = []
+
+    def fake_package(jd_text, **kwargs):
+        scored.append(jd_text)
+        return _fake_package(verdict)
+
+    monkeypatch.setattr(triage, "generate_two_tier_package", fake_package)
+
+    result = triage.triage_self_forward(_self_forward(), output_root=tmp_path, generate=False)
+
+    assert scored == ["Full JD from the ATS"]
+    assert result.outcome == outcome
+    lead = result.roles[0].lead
+    assert lead.jd_resolved and lead.jd_source == "ats_api"
+    assert lead.verdict == verdict
+    assert "Shawn's pick" in result.reason
+
+
+def test_self_forward_recently_rejected_role_is_disqualified(monkeypatch, tmp_path):
+    conn = connect(tmp_path / "leads.db")
+    upsert_lead(conn, JobLead(company="Northwind Data", title="Data Engineer", source_message_id="m0", source_label="x"))
+    record_rejection(conn, "northwind data::data engineer")
+    monkeypatch.setattr(triage, "resolve_jd_text", lambda *a, **k: ("", False, ""))
+
+    result = triage.triage_self_forward(_self_forward(), output_root=tmp_path, conn=conn)
+
+    assert result.roles[0].lead.verdict == "pass"
+    assert "disqualified" in result.roles[0].lead.rationale[0]
+    conn.close()
+
+
+def test_unreadable_self_forward_needs_review_with_the_reason(monkeypatch):
+    monkeypatch.setattr(triage, "resolve_jd_text", lambda *a, **k: pytest.fail("nothing to look up"))
+
+    result = triage.triage_self_forward(_self_forward(body="FYI, see the attachment."))
+
+    assert result.outcome == triage.NEEDS_REVIEW
+    assert result.roles == []
+    assert result.extraction_issue == "self-forward not read: no forwarded-message block in the body"
+    assert result.extraction_complete is False

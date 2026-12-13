@@ -1203,3 +1203,19 @@ def test_sent_copy_is_stamped_with_its_date_header_not_scan_time():
     assert _header_time("Thu, 5 Nov 2026 14:45:55 -0700") == "2026-11-05T21:45:55+00:00"
     assert _header_time("") == ""
     assert _header_time("not a date") == ""
+
+
+def test_scan_communications_leaves_a_self_forward_to_triage(mock_gmail, seeded_db: Path, capsys):
+    """ING-1c: a posting Shawn forwarded to himself is not an outbound reply."""
+    raw = _raw_message("sent-fwd", from_addr="Shawn Becker <scbboston@gmail.com>", subject="Fwd: Data Engineer — Draper")
+    mock_gmail(_FakeGmailService([], {"sent-fwd": raw}, sent_ids=["sent-fwd"]))
+
+    assert scan_main(["--db", str(seeded_db), "--include-sent"]) == 0
+
+    captured = capsys.readouterr()
+    assert "Data Engineer — Draper" not in captured.out
+    assert "1 self-forward(s) left to triage" in captured.err
+    conn = connect(seeded_db)
+    assert conn.execute("SELECT COUNT(*) FROM job_conversations").fetchone()[0] == 0
+    assert list_unmatched_messages(conn) == []
+    conn.close()

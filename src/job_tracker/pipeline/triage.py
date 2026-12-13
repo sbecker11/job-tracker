@@ -39,6 +39,7 @@ from job_tracker.pipeline.llm_extract import DEFAULT_MODEL as DEFAULT_LLM_EXTRAC
 from job_tracker.pipeline.llm_extract import extract_roles_llm, extract_roles_llm_cached
 from job_tracker.pipeline.models import JobLead
 from job_tracker.pipeline.run import choose_apply_url, resolve_jd_text
+from job_tracker.pipeline.self_forward import SelfForwardError, pick_posting
 from job_tracker.pipeline.store import (
     DEFAULT_REJECTION_COOLDOWN_DAYS,
     find_recent_rejection,
@@ -53,6 +54,10 @@ from job_tracker.scoring.scorer import ScoreResult
 PURSUE = "PURSUE"
 SKIP = "SKIP"
 NEEDS_REVIEW = "NEEDS_REVIEW"
+
+SELF_FORWARD_LABEL = "self-forward"
+# EVAL-8's marker for a lead whose JD could not be resolved.
+UNRESOLVED_JD_VERDICT = "REVIEW NEEDED"
 
 # A digest can list dozens of postings; evaluating every one through the full
 # LLM Match Framework (Sonnet, one call per role) would multiply cost for a
@@ -101,6 +106,9 @@ class MessageTriageResult:
     # inbox rather than filing it away as if it were fully handled. True by
     # default since it's irrelevant for any message without such a label.
     extraction_complete: bool = True
+    # A posting Shawn forwarded to himself (triage_self_forward): its lead is
+    # never auto-skipped and carries no contact from the alert's signature.
+    is_pick: bool = False
 
 
 def _extract_roles_with_fallback(
@@ -257,6 +265,45 @@ def triage_message(
         result.reason = result.extraction_issue
         return result
 
+    result.roles = _score_roles(
+        message,
+        classification.label.value,
+        complete_roles,
+        model=model,
+        generate=generate,
+        force_llm_review=force_llm_review,
+        output_root=output_root,
+        resolve_full_jd=resolve_full_jd,
+        ats_verbose=ats_verbose,
+        postings_cache=postings_cache,
+        client=client,
+        conn=conn,
+        rejection_cooldown_days=rejection_cooldown_days,
+    )
+    result.outcome, result.reason = _decide_outcome(result.roles)
+    # Roles were found and scored, but if the LLM extraction fallback hit its
+    # cap there may be more roles in the digest than we pulled out — not
+    # safe to treat as fully handled.
+    result.extraction_complete = not extraction_truncated
+    return result
+
+
+def _score_roles(
+    message: EmailMessage,
+    source_label: str,
+    complete_roles: list[ExtractedRole],
+    *,
+    model: str,
+    generate: bool,
+    force_llm_review: bool,
+    output_root: Path,
+    resolve_full_jd: bool,
+    ats_verbose: bool,
+    postings_cache: dict[str, list] | None,
+    client,
+    conn,
+    rejection_cooldown_days: int,
+) -> list[RoleOutcome]:
     if conn is not None:
         # MAT-8: a posting already on file under another spelling of the
         # company ("Acme" / "Acme Group") keeps that lead's names, before the
@@ -291,7 +338,7 @@ def triage_message(
                 company=role.company,
                 title=role.title,
                 source_message_id=message.id,
-                source_label=classification.label.value,
+                source_label=source_label,
                 apply_url=role.apply_url,
                 extraction_confidence=role.confidence,
                 jd_resolved=False,
@@ -369,7 +416,7 @@ def triage_message(
             company=role.company,
             title=role.title,
             source_message_id=message.id,
-            source_label=classification.label.value,
+            source_label=source_label,
             apply_url=chosen_apply_url,
             extraction_confidence=role.confidence,
             jd_resolved=jd_resolved,
@@ -384,12 +431,111 @@ def triage_message(
         )
         role_outcomes.append(RoleOutcome(lead=lead, package=package))
 
-    result.roles = role_outcomes
-    result.outcome, result.reason = _decide_outcome(role_outcomes)
-    # Roles were found and scored, but if the LLM extraction fallback hit its
-    # cap there may be more roles in the digest than we pulled out — not
-    # safe to treat as fully handled.
-    result.extraction_complete = not extraction_truncated
+    return role_outcomes
+
+
+def triage_self_forward(
+    message: EmailMessage,
+    *,
+    model: str = DEFAULT_MODEL,
+    generate: bool = True,
+    force_llm_review: bool = False,
+    output_root: Path = DEFAULT_OUTPUT_ROOT,
+    ats_verbose: bool = False,
+    postings_cache: dict[str, list] | None = None,
+    client=None,
+    conn=None,
+    rejection_cooldown_days: int = DEFAULT_REJECTION_COOLDOWN_DAYS,
+) -> MessageTriageResult:
+    """A posting Shawn forwarded to himself (REQUIREMENTS ING-1c): his pick.
+
+    No digest / multi-JD / needs-review routing: the one posting the alert's
+    subject names becomes a lead. Its JD is fetched live from the company's
+    ATS, as the hourly cycle does. When that finds nothing the lead is stored
+    with the unresolved-JD marker (EVAL-8) instead of being scored against
+    the alert's few lines. A pick is never SKIP: a pass verdict is recorded
+    on the lead and the message stays NEEDS_REVIEW for Shawn to decide."""
+    result = MessageTriageResult(
+        message_id=message.id,
+        subject=message.subject,
+        from_address=message.from_address,
+        outcome=NEEDS_REVIEW,
+        reason="",
+        classifier_label=SELF_FORWARD_LABEL,
+        is_pick=True,
+    )
+    try:
+        role = pick_posting(message)
+    except SelfForwardError as exc:
+        result.extraction_complete = False
+        result.extraction_issue = f"self-forward not read: {exc}"
+        result.reason = result.extraction_issue
+        return result
+
+    if conn is not None:
+        same = same_posting_lead(conn, role.company, role.title)
+        if same is not None:
+            role.company, role.title = same["company"], same["title"]
+
+    cache = postings_cache if postings_cache is not None else {}
+    _, jd_resolved, _ = resolve_jd_text(role.company, role.title, verbose=ats_verbose, postings_cache=cache)
+    recently_rejected = (
+        conn is not None
+        and rejection_cooldown_days > 0
+        and find_recent_rejection(conn, role.company, role.title, within_days=rejection_cooldown_days) is not None
+    )
+    if jd_resolved or recently_rejected:
+        result.roles = _score_roles(
+            message,
+            SELF_FORWARD_LABEL,
+            [role],
+            model=model,
+            generate=generate,
+            force_llm_review=force_llm_review,
+            output_root=output_root,
+            resolve_full_jd=True,
+            ats_verbose=ats_verbose,
+            postings_cache=cache,
+            client=client,
+            conn=conn,
+            rejection_cooldown_days=rejection_cooldown_days,
+        )
+    else:
+        rationale = [
+            "Shawn forwarded this posting (his pick). Its JD was not found on the company's ATS "
+            "(Greenhouse, Lever, Ashby, SmartRecruiters); open the posting link to read it."
+        ]
+        lead = JobLead(
+            company=role.company,
+            title=role.title,
+            source_message_id=message.id,
+            source_label=SELF_FORWARD_LABEL,
+            apply_url=role.apply_url,
+            extraction_confidence=role.confidence,
+            jd_resolved=False,
+            jd_source="digest_snippet",
+            jd_text=role.snippet,
+            match_pct=0.0,
+            matched_skills=[],
+            verdict=UNRESOLVED_JD_VERDICT,
+            rationale=rationale,
+        )
+        package = TwoTierPackageResult(
+            no_llm_score=ScoreResult(match_pct=0.0, verdict=UNRESOLVED_JD_VERDICT, rationale=rationale)
+        )
+        result.roles = [RoleOutcome(lead=lead, package=package)]
+
+    # The Gmail label follows the verdict, as `resync_labels` re-derives it
+    # (an unresolved JD counts as review); the lead itself is kept open by
+    # the caller even on a pass.
+    verdict = effective_verdict(result.roles[0].package)
+    result.outcome, _ = decide_outcome_from_verdicts(
+        {"review" if verdict == UNRESOLVED_JD_VERDICT else verdict}
+    )
+    if verdict == UNRESOLVED_JD_VERDICT:
+        result.reason = "Shawn's pick; JD not found on the company's ATS — lead kept for review"
+    else:
+        result.reason = f"Shawn's pick; scored '{verdict}' — lead kept open"
     return result
 
 

@@ -121,6 +121,7 @@ from job_tracker.pipeline.store import (
     connect,
     get_sibling_titles,
     is_communication_seen,
+    is_self_forward,
     record_message_processed,
     record_unmatched_message,
     upsert_lead,
@@ -137,6 +138,7 @@ DEFAULT_INBOUND_QUERY = "(from:hit-reply@linkedin.com OR from:inmail-hit-reply@l
 # Also Shawn's BCC copies: mail he sends outside the pipeline is BCC'd to the
 # recruiting Gmail, where it lands in the inbox rather than Sent.
 DEFAULT_SENT_QUERY = "{in:sent from:shawn.becker@spexture.com from:scbboston@gmail.com}"
+SELF_FORWARD_ACTION = "skipped (self-forward; triage reads it as a new posting)"
 
 
 def is_linkedin_personal_reply_sender(address: str) -> bool:
@@ -295,6 +297,20 @@ def _scan_one(
     llm_extract_client=None,
 ) -> dict:
     message = fetch_message(service, message_id)
+    if direction == "outbound" and is_self_forward(message.from_address, message.subject):
+        # A posting Shawn forwarded to himself is not a reply (ING-1c);
+        # triage_recruiter_inbox makes it a lead.
+        return {
+            "message_id": message_id,
+            "direction": direction,
+            "subject": message.subject,
+            "from": message.from_address,
+            "to": message.to_address,
+            "tier": "self_forward",
+            "reason": "Shawn's own forward",
+            "job_key": None,
+            "action": SELF_FORWARD_ACTION,
+        }
     outcome = match_message_to_job(
         conn, message, direction=direction, use_llm_fallback=use_llm_fallback, llm_model=llm_model
     )
@@ -601,7 +617,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(results, indent=2))
     else:
+        forwards = sum(1 for r in results if r["action"] == SELF_FORWARD_ACTION)
         for r in results:
+            if r["action"] == SELF_FORWARD_ACTION:
+                continue
             print(f"[{r['action'] or r['tier']}] {r['direction']}  {r['subject'][:70]!r}  <{r['from'] or r['to']}>")
             print(f"    tier={r['tier']}  job_key={r['job_key']}")
             print(f"    {r['reason']}")
@@ -610,7 +629,8 @@ def main(argv: list[str] | None = None) -> int:
         parked = sum(1 for r in results if r["action"] == "parked (unmatched)")
         print(
             f"\nScanned {len(results)} new message(s): {linked} linked, {new_leads} new lead(s) created, "
-            f"{parked} parked as unmatched, {len(results) - linked - new_leads - parked} skipped.",
+            f"{parked} parked as unmatched, {forwards} self-forward(s) left to triage, "
+            f"{len(results) - linked - new_leads - parked - forwards} skipped.",
             file=sys.stderr,
         )
 

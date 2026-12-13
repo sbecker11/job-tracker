@@ -124,6 +124,7 @@ from job_tracker.pipeline.store import (
     find_matching_job,
     is_communication_seen,
     is_own_sent_message,
+    is_self_forward,
     processed_at,
     record_message_processed,
     update_llm_evaluation,
@@ -136,6 +137,7 @@ from job_tracker.pipeline.triage import (
     SKIP,
     effective_verdict,
     triage_message,
+    triage_self_forward,
 )
 
 DEFAULT_QUERY = (
@@ -423,6 +425,7 @@ def main(argv: list[str] | None = None) -> int:
     linked_label_id: str | None = None
     linkedin_label_ids: dict[str, str] | None = None
     linkedin_handled_count = 0
+    deferred_forward_ids: list[str] = []
     try:
         if not args.dry_run:
             outcome_label_ids = {
@@ -474,6 +477,15 @@ def main(argv: list[str] | None = None) -> int:
                 if is_own_sent_message(message.from_address, message.subject):
                     print(f"\n[OWN] {message.subject}  <{message.from_address}>  ({message_id}) — your own message, skipped")
                     skipped_already_processed += 1
+                    continue
+
+                # A posting Shawn forwarded to himself is his pick (ING-1c).
+                # It needs a live JD lookup, so --offline leaves it untouched
+                # (no label, no processed row) for the next live run.
+                self_forward = is_self_forward(message.from_address, message.subject)
+                if self_forward and args.offline:
+                    print(f"\n[FORWARD] {message.subject}  ({message_id}) — Shawn's pick; left for the next live run")
+                    deferred_forward_ids.append(message_id)
                     continue
 
                 # LinkedIn personal-reply path (2026-08-01) — never run
@@ -528,19 +540,32 @@ def main(argv: list[str] | None = None) -> int:
                     linked_to_existing_count += 1
                     continue
 
-                result = triage_message(
-                    message,
-                    model=args.model,
-                    generate=not args.no_generate,
-                    output_root=args.output_root,
-                    resolve_full_jd=not args.offline,
-                    postings_cache=postings_cache,
-                    use_llm_extraction_fallback=args.llm_fallback,
-                    llm_extraction_model=args.llm_extraction_model,
-                    max_llm_extracted_roles=args.max_llm_extracted_roles,
-                    conn=conn,
-                    rejection_cooldown_days=args.rejection_cooldown_days,
-                )
+                if self_forward:
+                    result = triage_self_forward(
+                        message,
+                        model=args.model,
+                        generate=not args.no_generate,
+                        output_root=args.output_root,
+                        postings_cache=postings_cache,
+                        conn=conn,
+                        rejection_cooldown_days=args.rejection_cooldown_days,
+                    )
+                    if result.extraction_issue:
+                        print(f"\n[ERROR] {message_id}: {result.extraction_issue}", file=sys.stderr)
+                else:
+                    result = triage_message(
+                        message,
+                        model=args.model,
+                        generate=not args.no_generate,
+                        output_root=args.output_root,
+                        resolve_full_jd=not args.offline,
+                        postings_cache=postings_cache,
+                        use_llm_extraction_fallback=args.llm_fallback,
+                        llm_extraction_model=args.llm_extraction_model,
+                        max_llm_extracted_roles=args.max_llm_extracted_roles,
+                        conn=conn,
+                        rejection_cooldown_days=args.rejection_cooldown_days,
+                    )
             except GmailQuotaExceeded:
                 # Do not skip-and-continue: every remaining messages.get
                 # would 403 too. Break the batch; next hour retries.
@@ -646,8 +671,13 @@ def main(argv: list[str] | None = None) -> int:
                         f"linking this contact there instead of a new job"
                     )
 
+                # A forwarded alert's sign-off is the job board's, not a recruiter's.
                 contact_id = record_message_contact(
-                    conn, job_key, message, message_id=message_id, read_signature=len(result.roles) == 1
+                    conn,
+                    job_key,
+                    message,
+                    message_id=message_id,
+                    read_signature=len(result.roles) == 1 and not result.is_pick,
                 )
                 add_job_conversation(
                     conn,
@@ -691,6 +721,8 @@ def main(argv: list[str] | None = None) -> int:
                     advance_status(conn, key, "package_generated")
                 elif role_verdict == "pursue":
                     advance_status(conn, key, "pursued")
+                elif role_verdict == "pass" and result.is_pick:
+                    print("    kept open: Shawn forwarded this posting himself")
                 elif role_verdict == "pass":
                     # LIFE-8: a lead with an unanswered personal recruiter
                     # message keeps its status and stays in Clarify.
@@ -750,6 +782,13 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"\n(routed {linkedin_handled_count} LinkedIn hit-reply/inmail message(s) through "
             "scan_communications — never through triage_message)",
+            file=sys.stderr,
+        )
+
+    if deferred_forward_ids:
+        print(
+            f"\n({len(deferred_forward_ids)} forward(s) from Shawn left for the next live run — "
+            "they need a live JD lookup): " + ", ".join(deferred_forward_ids),
             file=sys.stderr,
         )
 
