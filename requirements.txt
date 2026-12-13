@@ -1,3 +1,4 @@
+# Location: job-tracker/requirements.txt — part of the job-tracker repo (sbecker11/job-tracker)
 requests>=2.31.0
 beautifulsoup4>=4.12.0
 google-api-python-client>=2.100.0

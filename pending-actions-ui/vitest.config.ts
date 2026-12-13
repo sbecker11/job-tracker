@@ -1,3 +1,4 @@
+// Location: job-tracker/pending-actions-ui/vitest.config.ts — part of the job-tracker repo (sbecker11/job-tracker)
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig({

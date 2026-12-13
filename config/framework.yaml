@@ -1,3 +1,4 @@
+# Location: job-tracker/config/framework.yaml — part of the job-tracker repo (sbecker11/job-tracker)
 # JD Match Framework — transcribed from ~/CLAUDE.md (Sections 1-3, 8-9).
 # Used by src/job_tracker/scoring/scorer.py to run the dealbreaker sweep and
 # skills-alignment match % before a lead is surfaced as pursue/review/pass.

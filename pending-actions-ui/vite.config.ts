@@ -1,3 +1,4 @@
+// Location: job-tracker/pending-actions-ui/vite.config.ts — part of the job-tracker repo (sbecker11/job-tracker)
 import { networkInterfaces } from 'node:os'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'

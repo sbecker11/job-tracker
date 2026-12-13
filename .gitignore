@@ -1,3 +1,4 @@
+# Location: job-tracker/.gitignore — part of the job-tracker repo (sbecker11/job-tracker)
 .venv/
 __pycache__/
 *.pyc
