@@ -1,3 +1,4 @@
+<!-- Location: job-tracker/tools/dismiss-linkedin-reply/README.md — part of the job-tracker repo (sbecker11/job-tracker) -->
 # DismissLinkedInReply — mark a LinkedIn reply card done from the page
 
 The static pending-actions page cannot write sqlite itself. This helper registers:

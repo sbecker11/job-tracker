@@ -1,3 +1,4 @@
+<!-- Location: job-tracker/tools/pending-actions-ui-server/README.md — part of the job-tracker repo (sbecker11/job-tracker) -->
 # pending-actions-ui LaunchAgent
 
 Keeps the React pending-actions Vite server running across login/reboot.
@@ -5,7 +6,7 @@ Keeps the React pending-actions Vite server running across login/reboot.
 Also documented in:
 
 - `AGENTS.md` (local-helpers one-liner)
-- `README.md` → Setup → “Pending-actions React UI (LaunchAgent)”
+- `docs/REFERENCE.md` → “Pending-actions React UI (LaunchAgent)”
 - `PRIMER.md` → “React pending-actions UI (login/reboot LaunchAgent)”
 
 ## Install / stop

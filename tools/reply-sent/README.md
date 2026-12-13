@@ -1,3 +1,4 @@
+<!-- Location: job-tracker/tools/reply-sent/README.md — part of the job-tracker repo (sbecker11/job-tracker) -->
 # ReplySent — kick a Sent scan after you BCC a LinkedIn reply
 
 The React pending-actions page cannot run Python itself. This helper registers:

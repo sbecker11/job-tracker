@@ -1,3 +1,4 @@
+<!-- Location: job-tracker/tools/triage-imap-now/README.md — part of the job-tracker repo (sbecker11/job-tracker) -->
 # TriageImap — process a shawn.becker@spexture.com message right now
 
 The React pending-actions page cannot run Python itself. This helper registers:

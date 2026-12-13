@@ -1,3 +1,4 @@
+<!-- Location: job-tracker/README.md — part of the job-tracker repo (sbecker11/job-tracker) -->
 # job-tracker
 
 Job-search **processing** pipeline: Gmail → score → (on pursue) résumé/cover-letter
@@ -55,7 +56,8 @@ python scripts/triage_recruiter_inbox.py --dry-run --inbox-batch-message-cap 5
 |------|---------|
 | **Monday briefing** | `../recruiting-automation/monday.sh` (or `python scripts/monday_report.py`) |
 | Framework ↔ CLAUDE.md sync | `python scripts/verify_framework_sync.py` |
-| Label↔DB drift audit | `python scripts/audit_label_drift.py` |
+| Label↔DB drift audit (report only) | `python scripts/audit_label_drift.py` (`--json` for scripts) |
+| Fix label drift | `python scripts/resync_labels.py --dry-run` to preview, then without `--dry-run` to relabel Gmail |
 | Rejection backlog scan | `python scripts/scan_rejection_backlog.py` |
 | Spend rollup | `python scripts/spend_report.py` |
 | Quiet jobs report | `python scripts/quiet_jobs_report.py` |

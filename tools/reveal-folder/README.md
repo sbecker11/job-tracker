@@ -1,3 +1,4 @@
+<!-- Location: job-tracker/tools/reveal-folder/README.md — part of the job-tracker repo (sbecker11/job-tracker) -->
 # RevealFolder — open a Finder window from a static HTML page
 
 Browsers cannot open Finder from `file://` or ordinary links. This tiny

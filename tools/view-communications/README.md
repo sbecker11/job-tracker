@@ -1,3 +1,4 @@
+<!-- Location: job-tracker/tools/view-communications/README.md — part of the job-tracker repo (sbecker11/job-tracker) -->
 # ViewCommunications — view a lead's full message history from the dashboard
 
 Browsers cannot query sqlite or open an ODT from a `file://` page. This tiny
@@ -22,7 +23,7 @@ Used by:
 
 The badge/button only appears when a lead has company + title, and clicking
 always regenerates the ODT fresh from whatever's in `leads.db` right now
-(same as running `export-communications` by hand — see `job-tracker/README.md`'s
+(same as running `export-communications` by hand — see `job-tracker/docs/REFERENCE.md`'s
 "Review stored leads" section).
 
 If a lead somehow has zero conversations by the time you click (rare —

@@ -1,3 +1,4 @@
+<!-- Location: job-tracker/pending-actions-ui/README.md — part of the job-tracker repo (sbecker11/job-tracker) -->
 # Pending actions UI (React)
 
 **Contact priority** (sticky at top) is the single source of truth for outbound

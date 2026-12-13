@@ -1,3 +1,4 @@
+<!-- Location: job-tracker/tools/set-direct-recruiter-outreach/README.md — part of the job-tracker repo (sbecker11/job-tracker) -->
 # SetDirectRecruiterOutreach — inline tri-state edits from a static HTML page
 
 Browsers cannot write to sqlite from a `file://` page. This tiny Mac app

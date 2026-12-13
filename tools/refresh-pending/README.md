@@ -1,3 +1,4 @@
+<!-- Location: job-tracker/tools/refresh-pending/README.md — part of the job-tracker repo (sbecker11/job-tracker) -->
 # RefreshPending — regenerate pending-actions data from the page
 
 The React / static pending-actions UI cannot run Python itself. This helper
