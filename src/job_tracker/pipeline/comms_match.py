@@ -59,22 +59,52 @@ _FWD_FROM_RE = re.compile(
 
 
 def _extract_forwarded_sender(message: "EmailMessage") -> str | None:
-    """Return the original sender's email when `message` is a Fwd: from Shawn."""
+    """The original sender's email when `message` is a Fwd: from Shawn: the
+    innermost sender who isn't one of his own addresses, however deeply the
+    forward nests (ING-1c)."""
     if not store.is_own_address(message.from_address):
         return None
     if not store._FORWARD_SUBJECT_RE.match(message.subject or ""):
         return None
-    text = message.combined_text or ""
-    m = _FWD_FROM_RE.search(text)
-    if m:
-        addr = m.group(1).strip().lower()
-        if addr and not store.is_own_address(addr):
-            return addr
+    try:
+        return forwarded_block(message).address
+    except SelfForwardError:
+        pass
+    # HTML-only forward: no plain-text layers to walk, so take the last
+    # non-own "From: … <addr>" in it.
+    addresses = [m.group(1).strip().lower() for m in _FWD_FROM_RE.finditer(message.combined_text or "")]
+    others = [a for a in addresses if a and not store.is_own_address(a)]
+    return others[-1] if others else None
+
+
+def _contact_lead_for_role(conn: sqlite3.Connection, job_key: str, address: str, message: "EmailMessage") -> str | None:
+    """`job_key`, the lead a known contact's address matched — unless the
+    message names its role on a "Position:"/"Role:"/"Title:" line and that
+    title is clearly none of this contact's leads. Then it's their other lead
+    with that title, or None: a new role from the same person is a new lead
+    (ING-1c). Titles only, since a recruiter signs with the agency's name
+    while the lead carries the end client's."""
+    named = _POSITION_RE.search(message.combined_text or "")
+    if named is None:
+        return job_key
+    title = re.sub(r"\s+", " ", named.group(1)).strip(" -–—|")
+    keys = [job_key] + [
+        row["job_key"]
+        for row in conn.execute(
+            "SELECT DISTINCT job_key FROM job_contacts WHERE lower(email) = ?", (address.strip().lower(),)
+        )
+        if row["job_key"] != job_key
+    ]
+    for key in keys:
+        row = conn.execute("SELECT title FROM job_leads WHERE normalized_key = ?", (key,)).fetchone()
+        if row and store._ratio(title, row["title"]) >= store.AMBIGUOUS_THRESHOLD:
+            return key
     return None
 from job_tracker.pipeline.llm_extract import DEFAULT_MODEL as DEFAULT_LLM_EXTRACT_MODEL
 from job_tracker.pipeline.llm_extract import extract_roles_llm_cached
 from job_tracker.pipeline.pitch_match import find_lead_for_same_pitch, recruiter_name_for_mail
-from job_tracker.pipeline.qualifying_reply import extract_role_heuristic
+from job_tracker.pipeline.qualifying_reply import _POSITION_RE, extract_role_heuristic
+from job_tracker.pipeline.self_forward import SelfForwardError, forwarded_block
 
 MatchTier = str  # "thread_id" | "message_id_ref" | "linkedin_thread" | "contact_email" | "named_end_client" | "llm_company_title" | "llm_company_only" | "llm_new_lead" | "heuristic_company_title" | "heuristic_new_lead" | "unmatched"
 
@@ -265,6 +295,8 @@ def match_message_to_job(
     other_address = message.from_address if direction == "inbound" else message.to_address
     if other_address.strip().lower() not in store.GENERIC_RELAY_ADDRESSES:
         job_key = store.find_job_by_contact_email(conn, other_address)
+        if job_key and direction == "inbound":
+            job_key = _contact_lead_for_role(conn, job_key, other_address, message)
         if job_key:
             return _prefer_named_end_client(
                 conn,
@@ -281,6 +313,8 @@ def match_message_to_job(
     fwd_sender = _extract_forwarded_sender(message)
     if fwd_sender and fwd_sender not in store.GENERIC_RELAY_ADDRESSES:
         job_key = store.find_job_by_contact_email(conn, fwd_sender)
+        if job_key:
+            job_key = _contact_lead_for_role(conn, job_key, fwd_sender, message)
         if job_key:
             return _prefer_named_end_client(
                 conn,

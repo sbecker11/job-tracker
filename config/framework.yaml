@@ -16,6 +16,21 @@ candidate:
   compensation_floor:
     contract_hourly_w2_usd: 60  # CLAUDE.md §2, lowered from 75 on 2026-12-10
     permanent_base_usd: 115000
+  # Shawn's own mailboxes (REQUIREMENTS ING-1, ING-1c, ING-6). Mail from
+  # these is his own: never a recruiter, never a contact, and peeled away
+  # when he forwards a posting to himself. Keep in step with
+  # docs/MAILBOX_COVERAGE.md when a mailbox is added.
+  own_addresses:
+    - shawnbecker.recruiting@gmail.com
+    - shawn.becker@spexture.com
+    - scbboston@gmail.com
+    - scb_boston@yahoo.com
+    - sbecker@alum.mit.edu
+    - sbecker11@icloud.com
+    - sbecker11@mac.com
+    - sbecker11@me.com
+  own_domains:
+    - spexture.com
 
 # Structural / stack dealbreakers (CLAUDE.md §3). "keywords" are matched
 # case-insensitively with word boundaries against the JD text.

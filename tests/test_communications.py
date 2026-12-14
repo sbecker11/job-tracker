@@ -1219,3 +1219,72 @@ def test_scan_communications_leaves_a_self_forward_to_triage(mock_gmail, seeded_
     assert conn.execute("SELECT COUNT(*) FROM job_conversations").fetchone()[0] == 0
     assert list_unmatched_messages(conn) == []
     conn.close()
+
+
+# --- a known contact writing about a different role (ING-1c) ---------------
+
+
+def _contact_on_two_leads(seeded_db: Path):
+    conn = connect(seeded_db)
+    first = _key(seeded_db, "Clevanoo LLC", "Senior Full Stack AI/ML Engineer")
+    upsert_lead(conn, JobLead(company="Clevanoo LLC", title="Data Engineer", source_message_id="m1", source_label="x"))
+    second = _key(seeded_db, "Clevanoo LLC", "Data Engineer")
+    add_job_contact(conn, JobContact(job_key=first, email="radha@clevanoo.example"))
+    return conn, first, second
+
+
+def _from_radha(body: str, mid: str = "m-radha") -> EmailMessage:
+    return EmailMessage(id=mid, from_address="radha@clevanoo.example", subject="New opening", body_plain=body)
+
+
+def test_tier2_keeps_a_known_contacts_message_on_its_lead_when_no_role_is_named(seeded_db: Path):
+    conn, first, _ = _contact_on_two_leads(seeded_db)
+    outcome = match_message_to_job(conn, _from_radha("Can we talk Tuesday?"), direction="inbound")
+    assert (outcome.job_key, outcome.tier) == (first, "contact_email")
+    same_role = _from_radha("Position: Senior Full Stack AI/ML Engineer\nStill open.")
+    assert match_message_to_job(conn, same_role, direction="inbound").job_key == first
+    conn.close()
+
+
+def test_tier2_moves_to_the_contacts_lead_for_the_role_named(seeded_db: Path):
+    conn, first, second = _contact_on_two_leads(seeded_db)
+    add_job_contact(conn, JobContact(job_key=second, email="radha@clevanoo.example"))
+    conn.execute("UPDATE job_contacts SET last_contacted_at = '2020-01-01' WHERE job_key = ?", (second,))
+    conn.commit()
+    outcome = match_message_to_job(conn, _from_radha("Position: Data Engineer\nRemote."), direction="inbound")
+    assert outcome.job_key == second
+    conn.close()
+
+
+def test_tier2_leaves_a_new_role_from_a_known_contact_unmatched(seeded_db: Path):
+    conn, first, _ = _contact_on_two_leads(seeded_db)
+    outcome = match_message_to_job(conn, _from_radha("Position: Staff Platform Engineer\nRemote."), direction="inbound")
+    assert outcome.job_key != first
+    assert outcome.tier != "contact_email"
+    conn.close()
+
+
+def test_tier2b_reads_the_innermost_poster_of_a_nested_forward(seeded_db: Path):
+    conn, first, _ = _contact_on_two_leads(seeded_db)
+    body = (
+        "---------- Forwarded message ---------\nFrom: Shawn <sbecker11@icloud.com>\nSubject: Fwd: hi\n\n"
+        "---------- Forwarded message ---------\nFrom: Radha <radha@clevanoo.example>\nSubject: hi\n\n"
+        "Can we talk Tuesday?\n"
+    )
+    message = EmailMessage(id="fwd-r", from_address="scbboston@gmail.com", subject="Fwd: Fwd: hi", body_plain=body)
+    outcome = match_message_to_job(conn, message, direction="inbound")
+    assert (outcome.job_key, outcome.tier) == (first, "contact_email")
+    assert "radha@clevanoo.example" in outcome.reason
+    conn.close()
+
+
+def test_tier2b_html_only_forward_takes_the_last_sender_who_isnt_shawn(seeded_db: Path):
+    conn, first, _ = _contact_on_two_leads(seeded_db)
+    html = (
+        "<div>---------- Forwarded message ---------<br>From: Shawn &lt;x&gt; <b><span>"
+        "&lt;sbecker11@icloud.com&gt;</span></b></div>"
+        "<div>From: Radha <radha@clevanoo.example></div><p>Can we talk?</p>"
+    )
+    message = EmailMessage(id="fwd-h", from_address="scbboston@gmail.com", subject="Fwd: hi", body_html=html)
+    assert match_message_to_job(conn, message, direction="inbound").job_key == first
+    conn.close()

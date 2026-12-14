@@ -11,6 +11,11 @@ Company and title come from the listing's own lines in the forwarded body,
 never from the subject's wording: "Data Engineer — Salt Lake City" names a
 city after the dash, not a company.
 
+The poster is the innermost sender who isn't Shawn. A forward can nest
+("Fwd: Fwd:", Shawn forwarding mail he first got at another of his
+addresses) or carry a thread ("On … wrote:"); every layer from one of his
+own addresses (config/framework.yaml) is peeled away.
+
 Anything that can't be read raises `SelfForwardError` with the reason, so
 the caller reports it instead of guessing.
 """
@@ -21,21 +26,44 @@ import base64
 import binascii
 import json
 import re
+import sqlite3
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlparse
 
 from job_tracker.email.models import EmailMessage, ExtractedRole
-from job_tracker.pipeline.store import _FORWARD_SUBJECT_RE, is_own_address
+from job_tracker.pipeline.models import JobContact
+from job_tracker.pipeline.qualifying_reply import extract_role_heuristic
+from job_tracker.pipeline.store import (
+    _FORWARD_SUBJECT_RE,
+    bare_address,
+    is_own_address,
+    is_person_email,
+    name_from_email,
+    same_role,
+)
 
 SOURCE = "self_forward"
 
 _MARKER = re.compile(
-    r"(?im)^[>\s]*(?:begin forwarded message:|-{2,}\s*forwarded message\s*-{2,}|-{2,}\s*original message\s*-{2,})"
+    r"(?i)^(?:begin forwarded message:|-{2,}\s*forwarded message\s*-{2,}|-{2,}\s*original message\s*-{2,})$"
 )
 _QUOTE = re.compile(r"^(?:[ \t]*>)+ ?")
 _HEADER = re.compile(r"^(from|subject|date|sent|to|cc|reply-to):\s*(.*)$", re.I)
+# Outlook quotes a reply as a bare "From: / Sent: / To: / Subject:" block.
+_BARE_HEADER_NEXT = re.compile(r"^(sent|date|to|subject):", re.I)
+_WROTE_START = re.compile(r"^On\s")
+_WROTE_END = re.compile(r"\bwrote:\s*$", re.I)
+# Mailbox providers anyone can sign up at: a shared domain says nothing
+# about which company a sender works for.
+_SHARED_MAIL_DOMAINS = frozenset(
+    {
+        "gmail.com", "googlemail.com", "yahoo.com", "outlook.com", "hotmail.com", "live.com", "msn.com",
+        "aol.com", "icloud.com", "me.com", "mac.com", "proton.me", "protonmail.com", "gmx.com",
+    }
+)
 _EMAIL = re.compile(r"[\w.+'-]+@[\w-]+(?:\.[\w-]+)+")
 _URL_IN_LINE = re.compile(r"<(https?://[^>\s]+)>")
+_BARE_URL = re.compile(r"https?://[^\s<>\"')]+")
 _ROLE_WORD = re.compile(
     r"\b(?:engineer|developer|architect|manager|analyst|designer|scientist|lead|intern|"
     r"specialist|administrator|trainer|consultant|director|programmer|sre|devops)\b",
@@ -54,10 +82,24 @@ class SelfForwardError(ValueError):
 
 
 @dataclass
+class _Layer:
+    sender: str
+    address: str
+    subject: str
+    lines: list[str] = field(default_factory=list)
+
+
+@dataclass
 class ForwardedBlock:
+    """The poster's part of a forward: the innermost sender who isn't Shawn,
+    the subject they wrote under, and the lines of every layer they sent
+    (innermost first)."""
+
     sender: str
     subject: str
     lines: list[str] = field(default_factory=list)
+    address: str = ""
+    messages: int = 1
 
 
 @dataclass
@@ -70,39 +112,99 @@ class _Listing:
     lines: list[str] = field(default_factory=list)
 
 
+def _address_in(text: str) -> str:
+    m = _EMAIL.search(text or "")
+    return m.group(0).lower() if m else ""
+
+
+def _read_headers(lines: list[str], start: int) -> tuple[dict[str, str], int]:
+    headers: dict[str, str] = {}
+    i = start
+    while i < len(lines):
+        s = lines[i].strip()
+        m = _HEADER.match(s)
+        if m:
+            headers.setdefault(m.group(1).lower(), m.group(2).strip())
+        elif s or headers:
+            break
+        i += 1
+    return headers, i
+
+
+def _wrote_line(lines: list[str], i: int) -> tuple[str, int] | None:
+    """An "On <date>, <sender> wrote:" attribution starting at line `i` (mail
+    clients wrap it over up to three lines): the joined text and the next
+    line's index."""
+    if not _WROTE_START.match(lines[i].strip()):
+        return None
+    joined = ""
+    for j in range(i, min(len(lines), i + 3)):
+        joined = f"{joined} {lines[j].strip()}".strip()
+        if _WROTE_END.search(joined):
+            return joined, j + 1
+    return None
+
+
+def _layers(message: EmailMessage) -> list[_Layer]:
+    """The outer message, then each forwarded or quoted message inside it,
+    outermost first (so deeper is older)."""
+    raw = [_QUOTE.sub("", ln).rstrip() for ln in message.body_plain.splitlines()]
+    layers = [_Layer(message.from_address, bare_address(message.from_address), message.subject or "")]
+    i = 0
+    while i < len(raw):
+        s = raw[i].strip()
+        marker = bool(_MARKER.match(s))
+        bare_header = (
+            not marker
+            and s.lower().startswith("from:")
+            and any(_BARE_HEADER_NEXT.match(raw[k].strip()) for k in range(i + 1, min(len(raw), i + 4)))
+        )
+        if marker or bare_header:
+            headers, i = _read_headers(raw, i + 1 if marker else i)
+            sender = headers.get("from", "")
+            layers.append(_Layer(sender, _address_in(sender), headers.get("subject", "")))
+            continue
+        wrote = _wrote_line(raw, i)
+        if wrote is not None:
+            sender, i = wrote
+            layers.append(_Layer(sender, _address_in(sender), ""))
+            continue
+        layers[-1].lines.append(raw[i])
+        i += 1
+    return layers
+
+
 def forwarded_block(message: EmailMessage) -> ForwardedBlock:
-    """The forwarded message's sender, subject and unquoted body lines.
+    """The poster's sender, subject and unquoted body lines.
 
     Read from the plain-text part only: converting the HTML part drops the
     `<address>` and `<link>` text this depends on."""
-    text = message.body_plain
-    if not text.strip():
+    if not message.body_plain.strip():
         raise SelfForwardError("forward has no plain-text body")
-    marker = _MARKER.search(text)
-    if marker is None:
+    inner = _layers(message)[1:]
+    if not inner:
         raise SelfForwardError("no forwarded-message block in the body")
-    lines = [_QUOTE.sub("", ln).rstrip() for ln in text[marker.end():].splitlines()]
-
-    headers: dict[str, str] = {}
-    body_start = len(lines)
-    for i, line in enumerate(lines):
-        m = _HEADER.match(line.strip())
-        if m:
-            headers.setdefault(m.group(1).lower(), m.group(2).strip())
-            continue
-        if not line.strip() and not headers:
-            continue
-        body_start = i
-        break
-    if "from" not in headers:
-        raise SelfForwardError("forwarded block has no From: line")
-    sender_match = _EMAIL.search(headers["from"])
-    if sender_match is None:
-        raise SelfForwardError(f"forwarded From: line has no address ({headers['from']!r})")
-    if is_own_address(sender_match.group(0)):
-        raise SelfForwardError("forwarded From: is one of Shawn's own addresses, not the poster")
-    subject = headers.get("subject") or _FORWARD_SUBJECT_RE.sub("", message.subject or "").strip()
-    return ForwardedBlock(sender=headers["from"], subject=subject, lines=lines[body_start:])
+    posters = [layer for layer in inner if layer.address and not is_own_address(layer.address)]
+    if not posters:
+        unnamed = next((layer.sender for layer in inner if layer.sender and not layer.address), "")
+        if unnamed:
+            raise SelfForwardError(f"forwarded From: line has no address ({unnamed!r})")
+        if not any(layer.sender for layer in inner):
+            raise SelfForwardError("forwarded block has no From: line")
+        raise SelfForwardError("every forwarded From: is one of Shawn's own addresses; no poster to read")
+    poster = posters[-1]
+    theirs = [layer for layer in reversed(inner) if layer.address == poster.address]
+    subject = next((layer.subject for layer in theirs if layer.subject), "") or next(
+        (layer.subject for layer in reversed(inner) if layer.subject), ""
+    )
+    if not subject:
+        subject = _FORWARD_SUBJECT_RE.sub("", message.subject or "").strip()
+    while _FORWARD_SUBJECT_RE.match(subject):
+        subject = _FORWARD_SUBJECT_RE.sub("", subject).strip()
+    lines = [ln for layer in theirs for ln in layer.lines]
+    return ForwardedBlock(
+        sender=poster.sender, subject=subject, lines=lines, address=poster.address, messages=len(theirs)
+    )
 
 
 def posting_url(url: str) -> str:
@@ -191,7 +293,24 @@ def pick_posting(message: EmailMessage) -> ExtractedRole:
     block = forwarded_block(message)
     listings = _listings(block.lines)
     if not listings:
-        raise SelfForwardError(f"no job listing found in the forward from {block.sender}")
+        # A recruiter's own email rather than a job alert: their
+        # "Position:" line or subject names the role.
+        role = extract_role_heuristic("\n".join(block.lines), subject=block.subject)
+        if role is None:
+            raise SelfForwardError(f"no job listing found in the forward from {block.sender}")
+        text = "\n".join(block.lines)
+        bracketed, bare = _URL_IN_LINE.search(text), _BARE_URL.search(text)
+        url = bracketed.group(1) if bracketed else (bare.group(0) if bare else "")
+        return ExtractedRole(
+            company=role.company,
+            title=role.title,
+            apply_url=posting_url(url) if url else "",
+            source=SOURCE,
+            confidence=0.6,
+            snippet="\n".join(
+                [f"Forwarded by Shawn from {block.sender}", f"Subject: {block.subject}", *block.lines[:12]]
+            ),
+        )
     subject = _fold(_SUBJECT_TAIL.sub("", block.subject))
 
     def rank(listing: _Listing) -> tuple[int, int, int]:
@@ -209,3 +328,70 @@ def pick_posting(message: EmailMessage) -> ExtractedRole:
         confidence=0.9 if rank(best)[0] else 0.7,
         snippet="\n".join(snippet_lines),
     )
+
+
+def forward_contact(job_key: str, message: EmailMessage) -> JobContact | None:
+    """The poster as the lead's contact, when the poster is a person writing
+    about the role themselves. A job alert's sender is never stored, even one
+    signed by a person ("Phil @ ZipRecruiter"), or every later alert from it
+    would match this one lead."""
+    try:
+        block = forwarded_block(message)
+    except SelfForwardError:
+        return None
+    if not is_person_email(block.address) or _listings(block.lines):
+        return None
+    name = block.sender.split("<", 1)[0].strip().strip('"').strip() if "<" in block.sender else ""
+    if not name or _EMAIL.search(name) or _WROTE_START.match(name):
+        name = name_from_email(block.address)
+    return JobContact(job_key=job_key, name=name, email=block.address, role="recruiter", source_message_id=message.id)
+
+
+def _domain(address: str) -> str:
+    return address.rsplit("@", 1)[-1] if "@" in address else ""
+
+
+def repeat_lead(conn: sqlite3.Connection, message: EmailMessage) -> tuple[str, str] | None:
+    """The open lead this forward repeats, as (job_key, reason), or None.
+
+    A repeat is the same poster writing about the same role: the poster's
+    address is a contact on the lead, or their company domain is, or an
+    earlier forward of theirs is on it — and the role this forward names
+    matches the lead's company and title. The same poster on a different
+    role is a new lead. Deleted leads are never matched."""
+    try:
+        block = forwarded_block(message)
+        role = pick_posting(message)
+    except SelfForwardError:
+        return None
+    sender, domain = block.address, _domain(block.address)
+    company_domain = domain if is_person_email(sender) and domain not in _SHARED_MAIL_DOMAINS else ""
+    rows = conn.execute(
+        """
+        SELECT l.normalized_key, l.company, l.title,
+               CASE WHEN lower(c.email) = :sender THEN 'contact' ELSE 'domain' END AS why
+          FROM job_leads l
+          JOIN job_contacts c ON c.job_key = l.normalized_key
+         WHERE lower(c.email) = :sender
+            OR (:domain != '' AND lower(c.email) LIKE '%@' || :domain)
+        UNION
+        SELECT l.normalized_key, l.company, l.title, 'conversation' AS why FROM job_leads l
+          JOIN job_conversations v ON v.job_key = l.normalized_key
+         WHERE v.message_id = :message_id OR instr(lower(coalesce(v.body_text, '')), :sender) > 0
+        """,
+        {"sender": sender, "domain": company_domain, "message_id": message.id},
+    ).fetchall()
+    for row in rows:
+        status = conn.execute(
+            "SELECT status, deleted_at FROM job_leads WHERE normalized_key = ?", (row["normalized_key"],)
+        ).fetchone()
+        if status["deleted_at"] or status["status"] == "deleted":
+            continue
+        if same_role(role.company, role.title, row["company"], row["title"]):
+            via = {
+                "contact": "is a contact on it",
+                "domain": f"shares the @{domain} domain with a contact on it",
+                "conversation": "sent mail already on it",
+            }[row["why"]]
+            return row["normalized_key"], f"{sender} {via}; same role ({row['title']} @ {row['company']})"
+    return None

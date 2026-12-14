@@ -8,7 +8,9 @@ Gmail triage, IMAP triage and the communications scan all call
 - Reply-To, where LinkedIn puts the per-thread `uuid@reply.linkedin.com`
   bridge (stored as `linkedin_reply_to`, never as the email);
 - relay filtering: a shared relay / digest sender is never stored as the
-  contact's email, or every later digest would match this one lead.
+  contact's email, or every later digest would match this one lead;
+- Shawn's own forwards: the contact is the poster inside the forward
+  (REQUIREMENTS ING-1c), never Shawn or the alert's sign-off.
 """
 
 from __future__ import annotations
@@ -17,11 +19,13 @@ import sqlite3
 
 from job_tracker.email.models import EmailMessage
 from job_tracker.pipeline.models import JobContact
+from job_tracker.pipeline.self_forward import forward_contact
 from job_tracker.pipeline.signature import parse_signature
 from job_tracker.pipeline.store import (
     GENERIC_RELAY_ADDRESSES,
     add_job_contact,
     contact_addresses_from_inbound,
+    is_self_forward,
 )
 
 
@@ -73,7 +77,10 @@ def record_message_contact(
     read_signature: bool = True,
 ) -> int | None:
     """Store `contact_from_message` on `job_key`; returns the contact id."""
-    contact = contact_from_message(
-        job_key, message, direction=direction, message_id=message_id, read_signature=read_signature
-    )
+    if direction == "inbound" and is_self_forward(message.from_address, message.subject):
+        contact = forward_contact(job_key, message)
+    else:
+        contact = contact_from_message(
+            job_key, message, direction=direction, message_id=message_id, read_signature=read_signature
+        )
     return add_job_contact(conn, contact) if contact is not None else None

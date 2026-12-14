@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from job_tracker.email.models import EmailMessage
-from job_tracker.pipeline.contact_intake import contact_from_message
+from job_tracker.pipeline.contact_intake import contact_from_message, record_message_contact
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "job_tracker"
 
@@ -82,3 +82,25 @@ def test_intake_clis_have_no_private_contact_builder():
         text = (SRC / "cli" / f"{name}.py").read_text()
         assert "record_message_contact(" in text, name
         assert not re.search(r"\badd_job_contact\(|\bparse_signature\(", text), name
+
+
+def test_a_self_forward_records_its_poster_not_shawn(tmp_path):
+    from job_tracker.pipeline.store import connect
+
+    conn = connect(tmp_path / "leads.db")
+    forward = EmailMessage(
+        id="fwd-1",
+        from_address="scbboston@gmail.com",
+        subject="Fwd: Data Engineer",
+        body_plain="Begin forwarded message:\n\nFrom: Jane Doe <jane.doe@northwinddata.com>\nSubject: Data Engineer\n\nHi\n",
+    )
+    contact_id = record_message_contact(conn, "northwind::data engineer", forward)
+    row = conn.execute("SELECT name, email FROM job_contacts WHERE id = ?", (contact_id,)).fetchone()
+    assert (row["name"], row["email"]) == ("Jane Doe", "jane.doe@northwinddata.com")
+    board = EmailMessage(
+        id="fwd-2",
+        from_address="scbboston@gmail.com",
+        subject="Fwd: alert",
+        body_plain="Begin forwarded message:\n\nFrom: Alerts <alerts@board.example>\n\nlisting\n",
+    )
+    assert record_message_contact(conn, "northwind::data engineer", board) is None

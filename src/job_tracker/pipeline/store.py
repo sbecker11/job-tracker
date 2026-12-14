@@ -7,6 +7,7 @@ last_seen instead of creating a duplicate row.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import sqlite3
@@ -15,6 +16,8 @@ from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+import yaml
 
 from job_tracker.email.models import normalize_rfc_id
 from job_tracker.pipeline.models import (
@@ -2187,6 +2190,14 @@ def find_matching_job(conn: sqlite3.Connection, company: str, title: str) -> Job
     return None
 
 
+def same_role(company: str, title: str, other_company: str, other_title: str) -> bool:
+    """The same posting by `find_matching_job`'s bar: one key, or company and
+    title both at AUTO_MATCH_THRESHOLD."""
+    if normalize_key(company, title) == normalize_key(other_company, other_title):
+        return True
+    return min(_company_ratio(company, other_company), _ratio(title, other_title)) >= AUTO_MATCH_THRESHOLD
+
+
 def find_company_only_matches(conn: sqlite3.Connection, company: str) -> list[JobMatch]:
     """Every job_leads row whose company fuzzy-matches `company` at
     AUTO_MATCH_THRESHOLD, ignoring title entirely — the fallback for
@@ -2255,25 +2266,39 @@ GENERIC_RELAY_ADDRESSES = frozenset(
 )
 
 
-# Shawn's own mailboxes (REQUIREMENTS ING-1, ING-6). Mail from these is his
-# own — outbound, never a recruiter reply — and never becomes a contact.
-OWN_ADDRESSES = frozenset(
-    {
-        "shawn.becker@spexture.com",
-        "shawnbecker.recruiting@gmail.com",
-        "scbboston@gmail.com",
-        "sbecker@alum.mit.edu",
-    }
-)
-_OWN_DOMAINS = ("@spexture.com",)
+FRAMEWORK_PATH = Path(__file__).resolve().parents[3] / "config" / "framework.yaml"
+
+
+@functools.lru_cache(maxsize=1)
+def own_mailboxes() -> tuple[frozenset[str], tuple[str, ...]]:
+    """Shawn's own addresses and domains (REQUIREMENTS ING-1, ING-6), from
+    `candidate.own_addresses` / `own_domains` in config/framework.yaml. Mail
+    from these is his own — outbound, never a recruiter reply — and never
+    becomes a contact. An empty list is refused: every message of his would
+    then read as a recruiter's."""
+    candidate = (yaml.safe_load(FRAMEWORK_PATH.read_text(encoding="utf-8")) or {}).get("candidate") or {}
+    addresses = frozenset(str(a).strip().lower() for a in candidate.get("own_addresses") or [] if str(a).strip())
+    domains = tuple(
+        "@" + str(d).strip().lower().lstrip("@") for d in candidate.get("own_domains") or [] if str(d).strip()
+    )
+    if not addresses:
+        raise RuntimeError(f"{FRAMEWORK_PATH}: candidate.own_addresses is empty")
+    return addresses, domains
+
+
+def bare_address(address: str) -> str:
+    """'a@b.com' from 'Name <a@b.com>' (or a bare address), lowercased."""
+    a = (address or "").strip().lower()
+    if "<" in a and ">" in a:
+        a = a[a.rindex("<") + 1 : a.rindex(">")].strip()
+    return a
 
 
 def is_own_address(address: str) -> bool:
     """True for any of Shawn's own addresses (bare or "Name <addr>")."""
-    a = (address or "").strip().lower()
-    if "<" in a and ">" in a:
-        a = a[a.rindex("<") + 1 : a.rindex(">")].strip()
-    return a in OWN_ADDRESSES or a.endswith(_OWN_DOMAINS)
+    a = bare_address(address)
+    addresses, domains = own_mailboxes()
+    return a in addresses or (bool(domains) and a.endswith(domains))
 
 
 _FORWARD_SUBJECT_RE = re.compile(r"^\s*(?:fwd?|fw)\s*:", re.I)

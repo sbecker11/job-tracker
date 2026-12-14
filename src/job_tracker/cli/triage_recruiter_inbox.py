@@ -103,13 +103,14 @@ from job_tracker.email.gmail_reader import (
     get_gmail_service_writable,
     list_message_ids,
 )
-from job_tracker.pipeline.comms_match import match_message_to_job
+from job_tracker.pipeline.comms_match import MatchOutcome, match_message_to_job
 from job_tracker.pipeline.llm_apply import DEFAULT_MODEL, DEFAULT_OUTPUT_ROOT
 from job_tracker.pipeline.llm_extract import DEFAULT_MODEL as DEFAULT_LLM_EXTRACT_MODEL
 from job_tracker.pipeline.llm_interview import extract_interview_details_llm
 from job_tracker.pipeline.contact_intake import record_message_contact
 from job_tracker.pipeline.models import JobConversation
 from job_tracker.pipeline.pending_workflow import skip_on_pass_verdict
+from job_tracker.pipeline.self_forward import repeat_lead
 from job_tracker.pipeline.post_application import (
     PostApplicationLabel,
     apply_post_application_signal,
@@ -525,7 +526,17 @@ def main(argv: list[str] | None = None) -> int:
                 # (no LLM spend) thread-id/contact-email match means this is
                 # a continuation of an already-tracked lead's conversation,
                 # not a new posting to independently classify/score/verdict.
-                link_outcome = match_message_to_job(conn, message, direction="inbound")
+                # A self-forward's From is Shawn, so only its poster and
+                # role can say which lead it repeats (ING-1c).
+                if self_forward:
+                    repeat = repeat_lead(conn, message)
+                    link_outcome = (
+                        MatchOutcome(repeat[0], "self_forward_repeat", repeat[1])
+                        if repeat
+                        else MatchOutcome(None, "unmatched")
+                    )
+                else:
+                    link_outcome = match_message_to_job(conn, message, direction="inbound")
                 if link_outcome.matched:
                     _link_existing_conversation(
                         conn,
@@ -671,13 +682,12 @@ def main(argv: list[str] | None = None) -> int:
                         f"linking this contact there instead of a new job"
                     )
 
-                # A forwarded alert's sign-off is the job board's, not a recruiter's.
                 contact_id = record_message_contact(
                     conn,
                     job_key,
                     message,
                     message_id=message_id,
-                    read_signature=len(result.roles) == 1 and not result.is_pick,
+                    read_signature=len(result.roles) == 1,
                 )
                 add_job_conversation(
                     conn,

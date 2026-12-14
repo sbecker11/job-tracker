@@ -861,14 +861,6 @@ def test_live_self_forward_with_a_pass_verdict_stays_open(monkeypatch, mock_gmai
     monkeypatch.setattr(triage_cli, "list_message_ids", lambda *a, **k: ["fwd-1"])
     monkeypatch.setattr(triage_cli, "fetch_message", lambda *a, **k: _self_forward_msg())
     monkeypatch.setattr(triage_cli, "triage_message", lambda *a, **k: pytest.fail("not routed as a digest"))
-    contact_calls: list[dict] = []
-    real_record = triage_cli.record_message_contact
-
-    def spy_record(*a, **k):
-        contact_calls.append(k)
-        return real_record(*a, **k)
-
-    monkeypatch.setattr(triage_cli, "record_message_contact", spy_record)
     pick = _result(outcome=SKIP, mid="fwd-1", roles=[_role(verdict="pass")])
     pick.is_pick = True
     monkeypatch.setattr(triage_cli, "triage_self_forward", lambda *a, **k: pick)
@@ -876,10 +868,11 @@ def test_live_self_forward_with_a_pass_verdict_stays_open(monkeypatch, mock_gmai
     assert triage_main(["--db", str(db)]) == 0
 
     assert "kept open: Shawn forwarded this posting himself" in capsys.readouterr().out
-    assert contact_calls and contact_calls[0]["read_signature"] is False
     assert len(writes) == 1
     conn = connect(db)
     assert conn.execute("SELECT status FROM job_leads").fetchone()["status"] == "new"
+    # The poster is a job board's alerts@ sender, so no contact is stored.
+    assert conn.execute("SELECT COUNT(*) FROM job_contacts").fetchone()[0] == 0
     row = conn.execute("SELECT outcome, lead_keys FROM processed_messages WHERE message_id = 'fwd-1'").fetchone()
     assert row["outcome"] == SKIP and "acme::software engineer" in row["lead_keys"]
     conn.close()
@@ -898,3 +891,139 @@ def test_unreadable_self_forward_is_reported(monkeypatch, mock_gmail, tmp_path: 
     row = conn.execute("SELECT outcome FROM processed_messages WHERE message_id = 'fwd-1'").fetchone()
     assert row["outcome"] == NEEDS_REVIEW
     conn.close()
+
+
+# --- nested forwards and repeat messages from the same poster (ING-1c) ------
+
+_PITCH = (
+    "Hi Shawn,\n\nI have a W2 role you may like.\n\nPosition: {title}\nLocation: Remote\n\n"
+    "Thanks,\nJane Doe\nTechnical Recruiter\nNorthwind Data Inc.\njane.doe@northwinddata.com\n"
+)
+
+
+def _nested_forward(mid: str, title: str = "Senior Data Engineer") -> EmailMessage:
+    body = (
+        "---------- Forwarded message ---------\n"
+        "From: Shawn Becker <sbecker11@icloud.com>\n"
+        f"Subject: Fwd: {title} - remote W2\n\n\n"
+        "Begin forwarded message:\n\n"
+        "From: Jane Doe <jane.doe@northwinddata.com>\n"
+        f"Subject: {title} - remote W2\n\n" + _PITCH.format(title=title)
+    )
+    return EmailMessage(
+        id=mid,
+        thread_id=f"t-{mid}",
+        from_address="scbboston@gmail.com",
+        subject=f"Fwd: Fwd: {title} - remote W2",
+        body_plain=body,
+        label_ids=["INBOX"],
+    )
+
+
+def _direct(mid: str, title: str) -> EmailMessage:
+    return EmailMessage(
+        id=mid,
+        thread_id=f"t-{mid}",
+        from_address="jane.doe@northwinddata.com",
+        subject=f"{title} - remote W2",
+        body_plain=_PITCH.format(title=title),
+        label_ids=["INBOX"],
+    )
+
+
+def _run_messages(monkeypatch, db: Path, messages: list[EmailMessage]) -> None:
+    by_id = {m.id: m for m in messages}
+    monkeypatch.setattr(triage_cli, "list_message_ids", lambda *a, **k: list(by_id))
+    monkeypatch.setattr(triage_cli, "fetch_message", lambda service, mid, **k: by_id[mid])
+    assert triage_main(["--db", str(db), "--no-generate"]) == 0
+
+
+def _first_pick(monkeypatch, mock_gmail, tmp_path: Path) -> tuple[Path, str]:
+    """Shawn's first nested forward of Jane's pitch, stored as a scored lead."""
+    from job_tracker.pipeline import triage as triage_mod
+
+    db = tmp_path / "leads.db"
+    _gmail_writes(monkeypatch)
+    monkeypatch.setattr(triage_mod, "resolve_jd_text", lambda *a, **k: ("", False, ""))
+    monkeypatch.setattr(triage_cli, "triage_message", lambda *a, **k: pytest.fail("a pick is not a digest"))
+    _run_messages(monkeypatch, db, [_nested_forward("fwd-1")])
+    conn = connect(db)
+    lead = conn.execute("SELECT normalized_key, company, title, verdict FROM job_leads").fetchone()
+    assert (lead["company"], lead["title"]) == ("Northwind Data Inc", "Senior Data Engineer")
+    contact = conn.execute("SELECT name, email FROM job_contacts").fetchone()
+    assert (contact["name"], contact["email"]) == ("Jane Doe", "jane.doe@northwinddata.com")
+    # Shawn has since scored and moved it on; a repeat must not undo that.
+    conn.execute(
+        "UPDATE job_leads SET status = 'pursued', verdict = 'pursue', match_pct = 88 WHERE normalized_key = ?",
+        (lead["normalized_key"],),
+    )
+    conn.commit()
+    conn.close()
+    return db, lead["normalized_key"]
+
+
+def _lead_state(db: Path) -> list[tuple]:
+    conn = connect(db)
+    rows = [
+        tuple(r)
+        for r in conn.execute("SELECT normalized_key, status, verdict, match_pct FROM job_leads ORDER BY 1")
+    ]
+    conn.close()
+    return rows
+
+
+def test_repeat_forward_of_the_same_email_links_without_rescoring(monkeypatch, mock_gmail, tmp_path: Path, capsys):
+    db, key = _first_pick(monkeypatch, mock_gmail, tmp_path)
+    monkeypatch.setattr(triage_cli, "triage_self_forward", lambda *a, **k: pytest.fail("a repeat is not re-scored"))
+
+    _run_messages(monkeypatch, db, [_nested_forward("fwd-2")])
+
+    out = capsys.readouterr().out
+    assert "[LINKED]" in out and "self_forward_repeat" in out
+    assert _lead_state(db) == [(key, "pursued", "pursue", 88.0)]
+    conn = connect(db)
+    # The same email twice is one conversation (find_duplicate_inbound).
+    assert [r["message_id"] for r in conn.execute("SELECT message_id FROM job_conversations")] == ["fwd-1"]
+    assert conn.execute("SELECT COUNT(*) FROM job_leads").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(DISTINCT email) FROM job_contacts").fetchone()[0] == 1
+    conn.close()
+
+
+def test_direct_mail_from_the_poster_on_the_same_role_links(monkeypatch, mock_gmail, tmp_path: Path, capsys):
+    db, key = _first_pick(monkeypatch, mock_gmail, tmp_path)
+    follow_up = _direct("direct-1", "Senior Data Engineer")
+    follow_up.body_plain = "Hi Shawn, the team can talk Tuesday.\n\nPosition: Senior Data Engineer\n\nJane"
+    _run_messages(monkeypatch, db, [follow_up])
+    assert "[LINKED]" in capsys.readouterr().out
+    assert _lead_state(db) == [(key, "pursued", "pursue", 88.0)]
+    conn = connect(db)
+    assert [r["message_id"] for r in conn.execute("SELECT message_id FROM job_conversations ORDER BY id")] == [
+        "fwd-1",
+        "direct-1",
+    ]
+    conn.close()
+
+
+def test_the_poster_on_a_different_role_is_a_new_lead(monkeypatch, mock_gmail, tmp_path: Path, capsys):
+    db, key = _first_pick(monkeypatch, mock_gmail, tmp_path)
+    new_role = _result(
+        outcome=NEEDS_REVIEW,
+        mid="direct-2",
+        roles=[_role(verdict="review")],
+    )
+    new_role.roles[0].lead.company, new_role.roles[0].lead.title = "Northwind Data Inc", "Staff Platform Engineer"
+    routed: list[str] = []
+    monkeypatch.setattr(triage_cli, "triage_message", lambda m, **k: routed.append(m.id) or new_role)
+
+    _run_messages(
+        monkeypatch,
+        db,
+        [_direct("direct-2", "Staff Platform Engineer"), _nested_forward("fwd-3", "Staff Platform Engineer")],
+    )
+
+    assert routed == ["direct-2"]
+    keys = [row[0] for row in _lead_state(db)]
+    assert key in keys and "northwind data inc::staff platform engineer" in keys
+    assert dict((r[0], r[1:]) for r in _lead_state(db))[key] == ("pursued", "pursue", 88.0)
+    out = capsys.readouterr().out
+    assert "[LINKED]" in out  # the forward of the new role repeats the direct mail's lead

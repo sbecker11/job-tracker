@@ -11,9 +11,20 @@ from job_tracker.email.models import EmailMessage
 from job_tracker.pipeline.self_forward import (
     SOURCE,
     SelfForwardError,
+    forward_contact,
     forwarded_block,
     pick_posting,
     posting_url,
+    repeat_lead,
+)
+from job_tracker.pipeline.models import JobContact, JobConversation, JobLead
+from job_tracker.pipeline.store import (
+    add_job_contact,
+    add_job_conversation,
+    connect,
+    is_own_address,
+    own_mailboxes,
+    upsert_lead,
 )
 
 
@@ -172,6 +183,11 @@ def test_subject_falls_back_to_the_outer_subject():
         ("Begin forwarded message:\nSubject: hi\n\nbody", "no From: line"),
         ("Begin forwarded message:\nFrom: Someone\n\nbody", "has no address"),
         ("Begin forwarded message:\nFrom: Me <shawn.becker@spexture.com>\n\nbody", "Shawn's own addresses"),
+        (
+            "---------- Forwarded message ---------\nFrom: Me <sbecker11@icloud.com>\n\n"
+            "---------- Forwarded message ---------\nFrom: Me <scb_boston@yahoo.com>\n\nbody",
+            "no poster to read",
+        ),
         ("Begin forwarded message:\nFrom: A <a@board.example>\n\nNothing to see <https://x.example>\n", "no job listing"),
     ],
 )
@@ -207,3 +223,234 @@ def test_posting_url_leaves_unknown_and_malformed_links_alone():
     not_json = base64.urlsafe_b64encode(b"[1, 2]").decode()
     assert posting_url(f"https://bebee.com/api/t/c/{not_json}") == f"https://bebee.com/api/t/c/{not_json}"
     assert posting_url("https://www.indeed.com/rc/clk/dl?from=ja") == "https://www.indeed.com/rc/clk/dl?from=ja"
+
+
+# --- nested forwards and threads (ING-1c) -----------------------------------
+
+RECRUITER_PITCH = [
+    "Hi Shawn,",
+    "",
+    "I have a W2 role you may like.",
+    "",
+    "Position: Senior Data Engineer",
+    "Location: Remote",
+    "Apply: https://careers.northwinddata.example/jobs/123",
+    "",
+    "Thanks,",
+    "Jane Doe",
+    "Technical Recruiter",
+    "Northwind Data Inc.",
+    "jane.doe@northwinddata.com",
+]
+
+
+def _nested_pitch(pitch: list[str] = RECRUITER_PITCH, subject: str = "Senior Data Engineer - remote W2") -> str:
+    """Jane wrote to Shawn's iCloud address; he forwarded it to his Gmail,
+    then from there to the recruiting inbox."""
+    return "\n".join(
+        [
+            "Sending this one along.",
+            "",
+            "---------- Forwarded message ---------",
+            "From: Shawn Becker <sbecker11@icloud.com>",
+            "Date: Sun, Dec 13, 2026 at 3:40 PM",
+            f"Subject: Fwd: {subject}",
+            "To: <scbboston@gmail.com>",
+            "",
+            "",
+            "Begin forwarded message:",
+            "",
+            "From: Jane Doe <jane.doe@northwinddata.com>",
+            f"Subject: {subject}",
+            "Date: December 13, 2026 at 9:02:11 AM MST",
+            "To: sbecker11@icloud.com",
+            "",
+            *pitch,
+        ]
+    )
+
+
+def test_own_addresses_come_from_config():
+    addresses, domains = own_mailboxes()
+    assert "scb_boston@yahoo.com" in addresses and "sbecker11@icloud.com" in addresses
+    assert domains == ("@spexture.com",)
+    assert is_own_address("Shawn <SBECKER11@ME.COM>")
+    assert not is_own_address("jane.doe@northwinddata.com")
+
+
+def test_two_level_nested_forward_reads_the_innermost_poster():
+    message = _forward(_nested_pitch(), subject="Fwd: Fwd: Senior Data Engineer - remote W2")
+    block = forwarded_block(message)
+    assert block.address == "jane.doe@northwinddata.com"
+    assert block.subject == "Senior Data Engineer - remote W2"
+    assert "Sending this one along." not in block.lines
+
+    role = pick_posting(message)
+    assert (role.company, role.title) == ("Northwind Data Inc", "Senior Data Engineer")
+    assert role.apply_url == "https://careers.northwinddata.example/jobs/123"
+    assert role.snippet.startswith("Forwarded by Shawn from Jane Doe <jane.doe@northwinddata.com>")
+
+    contact = forward_contact("northwind data::senior data engineer", message)
+    assert contact is not None
+    assert (contact.name, contact.email, contact.source_message_id) == ("Jane Doe", "jane.doe@northwinddata.com", "fwd-1")
+
+
+def test_forward_of_a_thread_reads_the_poster_and_drops_shawns_replies():
+    body = _quoted(
+        [
+            "---------- Forwarded message ---------",
+            "From: Jane Doe <jane.doe@northwinddata.com>",
+            "Date: Fri, Dec 11, 2026 at 10:15 AM",
+            "Subject: Re: Senior Data Engineer - remote W2",
+            "To: Shawn Becker <shawn.becker@spexture.com>",
+            "",
+            "Following up: the team can talk Tuesday.",
+            "",
+            "On Thu, Dec 10, 2026 at 4:01 PM Shawn Becker <",
+            "shawn.becker@spexture.com> wrote:",
+            "> Thanks Jane, what is the interview loop?",
+            ">",
+            "> On Wed, Dec 9, 2026 at 9:00 AM Jane Doe <jane.doe@northwinddata.com> wrote:",
+            *(f">> {ln}" for ln in RECRUITER_PITCH),
+        ]
+    )
+    message = _forward(body, subject="Fwd: Re: Senior Data Engineer - remote W2")
+    block = forwarded_block(message)
+    assert block.address == "jane.doe@northwinddata.com"
+    assert block.messages == 2
+    assert block.subject == "Re: Senior Data Engineer - remote W2"
+    assert not any("interview loop" in ln for ln in block.lines)
+    assert "Position: Senior Data Engineer" in block.lines
+    role = pick_posting(message)
+    assert (role.company, role.title) == ("Northwind Data Inc", "Senior Data Engineer")
+
+
+def test_outlook_style_quote_counts_as_a_layer():
+    body = "\n".join(
+        [
+            "FYI",
+            "",
+            "From: Shawn Becker <sbecker@alum.mit.edu>",
+            "Sent: Saturday, December 12, 2026 8:00 PM",
+            "To: scbboston@gmail.com",
+            "Subject: FW: Senior Data Engineer - remote W2",
+            "",
+            "From: Jane Doe <jane.doe@northwinddata.com>",
+            "Sent: Saturday, December 12, 2026 9:00 AM",
+            "Subject: Senior Data Engineer - remote W2",
+            "",
+            *RECRUITER_PITCH,
+        ]
+    )
+    assert forwarded_block(_forward(body)).address == "jane.doe@northwinddata.com"
+
+
+def test_a_job_board_sender_is_never_stored_as_a_contact():
+    assert forward_contact("acme::data engineer", _forward(BEBEE)) is None
+    # Signed by a person, but it is an alert: its listings say so.
+    assert forward_contact("gauss::intern", _forward(ZIP_SINGLE)) is None
+    assert forward_contact("acme::data engineer", _forward("nothing forwarded")) is None
+
+
+def test_contact_name_falls_back_to_the_address():
+    body = _nested_pitch().replace("From: Jane Doe <jane.doe@northwinddata.com>", "From: jane.doe@northwinddata.com")
+    contact = forward_contact("k", _forward(body))
+    assert contact is not None and (contact.name, contact.email) == ("Jane Doe", "jane.doe@northwinddata.com")
+
+
+# --- repeat messages from the same poster -----------------------------------
+
+
+def _store_pick(conn, message: EmailMessage, *, status: str = "new") -> str:
+    role = pick_posting(message)
+    lead = JobLead(
+        company=role.company,
+        title=role.title,
+        source_message_id=message.id,
+        source_label="self-forward",
+        apply_url=role.apply_url,
+        extraction_confidence=role.confidence,
+        jd_resolved=True,
+        jd_source="ats_api",
+        jd_text="JD",
+        match_pct=81.0,
+        matched_skills=["python"],
+        verdict="pursue",
+        rationale=["scored"],
+        status=status,
+    )
+    upsert_lead(conn, lead)
+    key = lead.normalized_key
+    contact = forward_contact(key, message)
+    contact_id = add_job_contact(conn, contact) if contact else None
+    add_job_conversation(
+        conn,
+        JobConversation(
+            job_key=key, contact_id=contact_id, message_id=message.id, direction="inbound",
+            summary=message.subject, body_text=message.combined_text,
+        ),
+    )
+    return key
+
+
+def _again(message: EmailMessage, new_id: str, body: str | None = None) -> EmailMessage:
+    return EmailMessage(id=new_id, from_address=message.from_address, subject=message.subject, body_plain=body or message.body_plain)
+
+
+def test_repeat_forward_of_the_same_email_is_the_same_lead(tmp_path):
+    conn = connect(tmp_path / "leads.db")
+    first = _forward(_nested_pitch(), subject="Fwd: Fwd: Senior Data Engineer - remote W2")
+    key = _store_pick(conn, first)
+
+    assert repeat_lead(conn, first) == (key, repeat_lead(conn, first)[1])
+    found = repeat_lead(conn, _again(first, "fwd-2"))
+    assert found is not None and found[0] == key
+    assert "jane.doe@northwinddata.com is a contact on it" in found[1]
+
+
+def test_a_job_board_alert_forwarded_twice_matches_through_its_earlier_forward(tmp_path):
+    conn = connect(tmp_path / "leads.db")
+    first = _forward(BEBEE, subject="Fwd: Data Engineer — Salt Lake City")
+    key = _store_pick(conn, first)
+    found = repeat_lead(conn, _again(first, "fwd-2"))
+    assert found is not None and found[0] == key and "sent mail already on it" in found[1]
+
+
+def test_same_poster_on_a_different_role_is_not_a_repeat(tmp_path):
+    conn = connect(tmp_path / "leads.db")
+    first = _forward(_nested_pitch())
+    _store_pick(conn, first)
+    other_pitch = [ln.replace("Senior Data Engineer", "Staff Platform Engineer") for ln in RECRUITER_PITCH]
+    other = _forward(_nested_pitch(other_pitch, subject="Staff Platform Engineer - remote"))
+    other.id = "fwd-3"
+    assert pick_posting(other).title == "Staff Platform Engineer"
+    assert repeat_lead(conn, other) is None
+
+
+def test_a_colleague_at_the_same_company_domain_on_the_same_role_is_a_repeat(tmp_path):
+    conn = connect(tmp_path / "leads.db")
+    key = _store_pick(conn, _forward(_nested_pitch()))
+    colleague = _nested_pitch().replace("Jane Doe <jane.doe@northwinddata.com>", "Bob Roe <bob.roe@northwinddata.com>")
+    found = repeat_lead(conn, _again(_forward(colleague), "fwd-4"))
+    assert found is not None and found[0] == key and "@northwinddata.com domain" in found[1]
+
+
+def test_a_shared_mail_domain_is_not_a_company_match(tmp_path):
+    conn = connect(tmp_path / "leads.db")
+    jane = _nested_pitch().replace("jane.doe@northwinddata.com>", "jane.doe@gmail.com>")
+    _store_pick(conn, _forward(jane))
+    bob = _nested_pitch().replace("Jane Doe <jane.doe@northwinddata.com>", "Bob Roe <bob.roe@gmail.com>")
+    assert repeat_lead(conn, _again(_forward(bob), "fwd-5")) is None
+
+
+def test_a_deleted_lead_is_never_a_repeat_target(tmp_path):
+    conn = connect(tmp_path / "leads.db")
+    first = _forward(_nested_pitch())
+    key = _store_pick(conn, first)
+    conn.execute("UPDATE job_leads SET status = 'deleted' WHERE normalized_key = ?", (key,))
+    assert repeat_lead(conn, _again(first, "fwd-6")) is None
+
+
+def test_an_unreadable_forward_is_never_a_repeat(tmp_path):
+    conn = connect(tmp_path / "leads.db")
+    assert repeat_lead(conn, _forward("nothing forwarded")) is None
