@@ -464,7 +464,7 @@ def test_all_on_disk_reexports_every_odt(tmp_path: Path, capsys):
     rc = export_main(["--db", str(db_path), "--all-on-disk", "--output-root", str(out_root)])
     captured = capsys.readouterr()
     assert rc == 0
-    assert "Batch: 2 exported, 0 failed (2 on-disk history file(s))." in captured.out
+    assert "Batch: 2 exported, 0 failed, 0 skipped (2 on-disk history file(s))." in captured.out
     beta_txt = out_root / "Beta_Inc" / "Staff_AI" / "communications" / "Communications_Staff_AI.txt"
     beta_log = beta_txt.with_suffix(".log")
     content = beta_txt.read_text(encoding="utf-8")
@@ -622,3 +622,84 @@ def test_history_keeps_a_forwarded_recruiter_email_in_full(tmp_path: Path):
     text = _export_one(tmp_path, "Fwd: Checking in", body)
     assert "quick call" in text
     assert "Title:" not in text
+
+
+# --- --all-on-disk finds a renamed lead by the key in its header -------------
+
+
+def test_on_disk_rebuild_uses_the_header_key_of_a_renamed_lead(tmp_path: Path):
+    from job_tracker.cli.export_communications import _history_job_key, export_on_disk_histories
+
+    db_path = tmp_path / "leads.db"
+    out_root = tmp_path / "out"
+    conn = connect(db_path)
+    lead = JobLead(company="End-client TBD via Ben Jones", title="Role TBD", source_message_id="m1", source_label="x")
+    upsert_lead(conn, lead)
+    add_job_conversation(
+        conn, JobConversation(job_key=lead.normalized_key, direction="inbound", summary="Hi", body_text="A role.")
+    )
+    conn.execute(
+        "UPDATE job_leads SET company = 'Fidelity Investments', title = 'Full Stack Engineer' WHERE normalized_key = ?",
+        (lead.normalized_key,),
+    )
+    conn.commit()
+    conn.close()
+    history = out_root / "Fidelity_Investments" / "Full_Stack_Engineer" / "communications" / "Communications_Full_Stack_Engineer.txt"
+    history.parent.mkdir(parents=True)
+    history.write_text(
+        f"Full Stack Engineer @ Fidelity Investments\nCommunications history — 1 entries — job_key: {lead.normalized_key}\n",
+        encoding="utf-8",
+    )
+    assert _history_job_key(history) == lead.normalized_key
+
+    batch = export_on_disk_histories(db_path=db_path, output_root=out_root)
+
+    assert batch["failed"] == 0 and batch["exported"] == 1
+
+
+def test_history_job_key_is_empty_without_a_header(tmp_path: Path):
+    from job_tracker.cli.export_communications import _history_job_key
+
+    plain = tmp_path / "Communications_X.txt"
+    plain.write_text("no header here\n", encoding="utf-8")
+    assert _history_job_key(plain) == ""
+    assert _history_job_key(tmp_path / "missing.txt") == ""
+    assert _history_job_key(tmp_path / "Communications_X.odt") == ""
+
+
+def test_on_disk_rebuild_skips_deleted_leads_set_aside_folders_and_redirect_notes(tmp_path: Path):
+    from job_tracker.cli.export_communications import export_on_disk_histories
+
+    db_path = tmp_path / "leads.db"
+    out_root = tmp_path / "out"
+    conn = connect(db_path)
+    junk = JobLead(company="Marriott", title="Stay At Home Position", source_message_id="m1", source_label="x")
+    live = JobLead(company="Acme", title="Engineer", source_message_id="m2", source_label="x")
+    for lead in (junk, live):
+        upsert_lead(conn, lead)
+        add_job_conversation(
+            conn, JobConversation(job_key=lead.normalized_key, direction="inbound", summary="Hi", body_text="Text.")
+        )
+    conn.execute("UPDATE job_leads SET status = 'deleted' WHERE normalized_key = ?", (junk.normalized_key,))
+    conn.commit()
+    conn.close()
+
+    def history(rel: str, first: str) -> Path:
+        p = out_root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(first + "\n", encoding="utf-8")
+        return p
+
+    history("Marriott/Stay_At_Home_Position/communications/Communications_Stay_At_Home_Position.txt",
+            "Stay At Home Position @ Marriott")
+    history("_to_delete_2026-12-15/Acme/Engineer/communications/Communications_Engineer.txt", "Engineer @ Acme")
+    history("Acme/Old_Title/communications/Communications_Old_Title.txt",
+            "This lead was changed on 2026-11-12 to Engineer @ Acme.")
+    history("Acme/Engineer/communications/Communications_Engineer.txt", "Engineer @ Acme")
+
+    batch = export_on_disk_histories(db_path=db_path, output_root=out_root)
+
+    assert (batch["exported"], batch["failed"], batch["skipped"]) == (1, 0, 3)
+    # The deleted lead's history was not rewritten.
+    assert (out_root / "Marriott/Stay_At_Home_Position/communications/Communications_Stay_At_Home_Position.txt"
+            ).read_text(encoding="utf-8") == "Stay At Home Position @ Marriott\n"

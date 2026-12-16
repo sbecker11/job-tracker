@@ -902,6 +902,40 @@ def resolve_odt_lead(
     return None
 
 
+def _is_redirect_note(path: Path) -> bool:
+    """A "This lead was changed on … History now lives with that role" note."""
+    if path.suffix.lower() != ".txt":
+        return False
+    try:
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            return fh.readline().startswith("This lead was changed on ")
+    except OSError:
+        return False
+
+
+_HEADER_JOB_KEY = re.compile(r"\bjob_key:\s*(\S.*?)\s*$")
+
+
+def _history_job_key(path: Path) -> str:
+    """The lead key a history file's own header records, or "".
+
+    A lead renamed after its folder was made keeps the key it was first
+    stored under, so its company and title no longer make that key; the
+    header still names it."""
+    if path.suffix.lower() != ".txt":
+        return ""
+    try:
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            head = [fh.readline() for _ in range(3)]
+    except OSError:
+        return ""
+    for line in head:
+        m = _HEADER_JOB_KEY.search(line)
+        if m:
+            return m.group(1)
+    return ""
+
+
 def export_on_disk_histories(
     *,
     db_path: Path = DEFAULT_DB_PATH,
@@ -911,11 +945,27 @@ def export_on_disk_histories(
     conn = connect(db_path)
     try:
         index = _lead_folder_index(conn)
+        deleted = {
+            (row["normalized_key"], row["company"], row["title"])
+            for row in conn.execute(
+                "SELECT normalized_key, company, title FROM job_leads "
+                "WHERE status = 'deleted' OR deleted_at IS NOT NULL"
+            )
+        }
     finally:
         conn.close()
+    deleted_keys = {k for k, _, _ in deleted}
+    deleted_names = {(c, t) for _, c, t in deleted}
+    root = Path(output_root)
     paths = discover_on_disk_communications(output_root)
     results: list[dict] = []
+    skipped: list[str] = []
     for path in paths:
+        # Folders set aside by hand ("_to_delete…", "_archive…") are not leads,
+        # and a "This lead was changed…" note only points at the real history.
+        if any(part.startswith("_") for part in path.relative_to(root).parts[:-1]) or _is_redirect_note(path):
+            skipped.append(str(path))
+            continue
         lead = resolve_odt_lead(path, index=index)
         if lead is None:
             results.append(
@@ -923,8 +973,18 @@ def export_on_disk_histories(
             )
             continue
         company, title = lead
+        job_key = _history_job_key(path)
+        # A deleted lead's history is not rewritten: that would bring back
+        # a folder Shawn removed.
+        if job_key in deleted_keys or (not job_key and (company, title) in deleted_names):
+            skipped.append(str(path))
+            continue
         result = export_job_history(
-            company=company, title=title, db_path=db_path, output_root=output_root
+            company=company,
+            title=title,
+            job_key=job_key,
+            db_path=db_path,
+            output_root=output_root,
         )
         result.setdefault("path", str(path))
         results.append(result)
@@ -932,6 +992,7 @@ def export_on_disk_histories(
     return {
         "ok": ok,
         "found": len(paths),
+        "skipped": len(skipped),
         "exported": sum(1 for r in results if r.get("ok")),
         "failed": sum(1 for r in results if not r.get("ok")),
         "results": results,
@@ -987,8 +1048,8 @@ def main(argv: list[str] | None = None) -> int:
             if _print_one_export(result) != 0:
                 rc = 1
         print(
-            f"Batch: {batch['exported']} exported, {batch['failed']} failed "
-            f"({batch['found']} on-disk history file(s))."
+            f"Batch: {batch['exported']} exported, {batch['failed']} failed, "
+            f"{batch.get('skipped', 0)} skipped ({batch['found']} on-disk history file(s))."
         )
         return rc
 
