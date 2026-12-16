@@ -604,3 +604,77 @@ def test_unreadable_self_forward_needs_review_with_the_reason(monkeypatch):
     assert result.roles == []
     assert result.extraction_issue == "self-forward not read: no forwarded-message block in the body"
     assert result.extraction_complete is False
+    assert result.forwarded_message is None
+
+
+# --- forwards with no posting: the poster's own message (ING-1d) ------------
+
+_RECRUITER_NOTE = (
+    "---------- Forwarded message ---------\n"
+    "From: James McKeon <James@adaptalent.com>\n"
+    "Subject: Quick call this week?\n\n"
+    "Hi Shawn,\n\nAre you free for a quick call this week? I may have something that fits.\n\n"
+    "James McKeon\nAdapTalent\n"
+)
+
+_VOICE_TEXT = (
+    "---------- Forwarded message ---------\n"
+    "From: Shawn Becker (SMS) <18018108461.18575550100.AbCd@txt.voice.google.com>\n"
+    "Subject: New text message from (857) 555-0100\n\n"
+    "Hi, this is a recruiter from acme about a remote full stack opportunity\n"
+)
+
+
+def _forward(body: str, subject: str = "Fwd: Quick call this week?") -> EmailMessage:
+    return EmailMessage(
+        id="fwd-9",
+        thread_id="t-fwd-9",
+        from_address="Shawn Becker <scbboston@gmail.com>",
+        subject=subject,
+        body_plain=body,
+        to_address="shawnbecker.recruiting@gmail.com",
+        label_ids=["INBOX"],
+        rfc_message_id="<fwd-9@mail>",
+    )
+
+
+def test_recruiter_note_with_no_role_becomes_the_posters_message(monkeypatch):
+    monkeypatch.setattr(triage, "resolve_jd_text", lambda *a, **k: pytest.fail("no role to look up"))
+
+    result = triage.triage_self_forward(_forward(_RECRUITER_NOTE))
+
+    assert result.extraction_issue.startswith("self-forward not read: no job listing found")
+    poster = result.forwarded_message
+    assert poster is not None
+    assert (poster.id, poster.thread_id, poster.rfc_message_id) == ("fwd-9", "t-fwd-9", "<fwd-9@mail>")
+    assert poster.from_address == "james@adaptalent.com"
+    assert poster.subject == "Quick call this week?"
+    assert "quick call" in poster.body_plain and "Forwarded message" not in poster.body_plain
+    assert poster.to_address == "shawnbecker.recruiting@gmail.com"
+
+
+def test_google_voice_text_forward_keeps_the_texter_and_their_words():
+    poster = triage.forward_as_message(_forward(_VOICE_TEXT, subject="Fwd: New text message from (857) 555-0100"))
+
+    assert poster is not None
+    assert poster.from_address == "18018108461.18575550100.abcd@txt.voice.google.com"
+    assert poster.subject == "New text message from (857) 555-0100"
+    assert poster.body_plain == "Hi, this is a recruiter from acme about a remote full stack opportunity"
+
+
+def test_poster_address_without_a_name_is_read_too():
+    body = "Begin forwarded message:\n\nFrom: jane@northwind.example\nSubject: Hello\n\nCall me back please.\n"
+    poster = triage.forward_as_message(_forward(body))
+    assert poster is not None and poster.from_address == "jane@northwind.example"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "",  # no plain-text body
+        "FYI, see the attachment.",  # no forwarded block
+        "> Begin forwarded message:\n> From: Alerts <alerts@board.example>\n",  # poster said nothing
+    ],
+)
+def test_forward_with_nothing_to_read_has_no_posters_message(body):
+    assert triage.forward_as_message(_forward(body)) is None

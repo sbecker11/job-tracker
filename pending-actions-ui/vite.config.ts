@@ -37,7 +37,7 @@ export default defineConfig({
   server: {
     port: 3174,
     strictPort: true,
-    allowedHosts: ['localhost', '127.0.0.1', ...extraHosts],
+    allowedHosts: ['localhost', '127.0.0.1', 'mini1.local', 'mini1', ...extraHosts],
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:3175',

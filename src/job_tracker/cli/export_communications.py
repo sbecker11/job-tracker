@@ -33,7 +33,9 @@ from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
 from job_tracker.pipeline.llm_apply import DEFAULT_OUTPUT_ROOT, _job_folder, _safe_filename
+from job_tracker.email.models import EmailMessage
 from job_tracker.pipeline.models import JobDocument
+from job_tracker.pipeline.self_forward import picked_listing_text
 from job_tracker.pipeline.pending_workflow import strip_linkedin_footer
 from job_tracker.pipeline.store import (
     DEFAULT_DB_PATH,
@@ -648,6 +650,17 @@ def convert_rich_histories(output_root: Path) -> dict:
     }
 
 
+_FORWARD_SUBJECT = re.compile(r"^\s*(?:fwd?|fw)\s*:", re.I)
+
+
+def _forwarded_alert_text(raw: str, summary: str) -> str | None:
+    """A forwarded job alert shows only the picked job's lines (ING-1e), also
+    for conversations stored with the whole digest before that rule."""
+    if not raw or not _FORWARD_SUBJECT.match(summary or ""):
+        return None
+    return picked_listing_text(EmailMessage(id="", from_address="", subject=summary, body_plain=raw))
+
+
 def _render_history(
     job_key: str,
     company: str,
@@ -701,7 +714,7 @@ def _render_history(
                 collect_tracking_log_lines(raw),
             )
         )
-        cleaned_bodies.append(clean_body_for_history(raw, summary=summary))
+        cleaned_bodies.append(_forwarded_alert_text(raw, summary) or clean_body_for_history(raw, summary=summary))
     cleaned_bodies = replace_duplicate_job_descriptions(cleaned_bodies)
     cleaned_bodies = replace_duplicate_bodies(
         cleaned_bodies,

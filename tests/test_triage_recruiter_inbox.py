@@ -1027,3 +1027,135 @@ def test_the_poster_on_a_different_role_is_a_new_lead(monkeypatch, mock_gmail, t
     assert dict((r[0], r[1:]) for r in _lead_state(db))[key] == ("pursued", "pursue", 88.0)
     out = capsys.readouterr().out
     assert "[LINKED]" in out  # the forward of the new role repeats the direct mail's lead
+
+
+# --- forwards with no posting are matched or parked (ING-1d) ----------------
+
+_NOTE_FORWARD_BODY = (
+    "---------- Forwarded message ---------\n"
+    "From: Jane Doe <jane.doe@northwinddata.com>\n"
+    "Subject: Checking in\n\n"
+    "Hi Shawn, are you free for a quick call this week? I may have something that fits.\n\nJane\n"
+)
+
+
+def _note_forward(mid: str = "fwd-note") -> EmailMessage:
+    return EmailMessage(
+        id=mid,
+        thread_id=f"t-{mid}",
+        from_address="Shawn Becker <scbboston@gmail.com>",
+        subject="Fwd: Checking in",
+        body_plain=_NOTE_FORWARD_BODY,
+        label_ids=["INBOX"],
+    )
+
+
+def test_forward_with_no_posting_is_parked_for_clarify(monkeypatch, mock_gmail, tmp_path: Path, capsys):
+    from job_tracker.pipeline import triage as triage_mod
+
+    db = tmp_path / "leads.db"
+    _gmail_writes(monkeypatch)
+    monkeypatch.setattr(triage_mod, "resolve_jd_text", lambda *a, **k: pytest.fail("no role to look up"))
+    monkeypatch.setattr(triage_cli, "triage_message", lambda *a, **k: pytest.fail("a forward is not a digest"))
+
+    _run_messages(monkeypatch, db, [_note_forward()])
+
+    captured = capsys.readouterr()
+    assert "[ERROR] fwd-note: self-forward not read: no job listing found" in captured.err
+    assert "[UNMATCHED] forward from jane.doe@northwinddata.com parked for Clarify" in captured.out
+    conn = connect(db)
+    row = conn.execute("SELECT from_address, subject, body_text FROM unmatched_messages").fetchone()
+    assert row["from_address"] == "jane.doe@northwinddata.com"
+    assert row["subject"] == "Checking in"
+    assert "quick call" in row["body_text"] and "Forwarded message" not in row["body_text"]
+    assert conn.execute("SELECT COUNT(*) FROM job_leads").fetchone()[0] == 0
+    assert conn.execute("SELECT outcome FROM processed_messages").fetchone()["outcome"] == NEEDS_REVIEW
+    conn.close()
+
+
+def test_forward_with_no_posting_from_a_known_contact_links_to_their_lead(
+    monkeypatch, mock_gmail, tmp_path: Path, capsys
+):
+    db, key = _first_pick(monkeypatch, mock_gmail, tmp_path)
+    capsys.readouterr()
+
+    _run_messages(monkeypatch, db, [_note_forward()])
+
+    out = capsys.readouterr().out
+    assert "[LINKED] Checking in  <jane.doe@northwinddata.com>  (fwd-note)" in out
+    assert _lead_state(db) == [(key, "pursued", "pursue", 88.0)]
+    conn = connect(db)
+    ids = [r["message_id"] for r in conn.execute("SELECT message_id FROM job_conversations ORDER BY id")]
+    assert ids == ["fwd-1", "fwd-note"]
+    assert conn.execute("SELECT COUNT(*) FROM unmatched_messages").fetchone()[0] == 0
+    conn.close()
+
+
+def test_dry_run_does_not_park_a_forward_with_no_posting(monkeypatch, mock_gmail, tmp_path: Path, capsys):
+    from job_tracker.pipeline import triage as triage_mod
+
+    db = tmp_path / "leads.db"
+    _gmail_writes(monkeypatch)
+    monkeypatch.setattr(triage_mod, "resolve_jd_text", lambda *a, **k: pytest.fail("no role to look up"))
+    monkeypatch.setattr(triage_cli, "list_message_ids", lambda *a, **k: ["fwd-note"])
+    monkeypatch.setattr(triage_cli, "fetch_message", lambda *a, **k: _note_forward())
+
+    assert triage_main(["--db", str(db), "--no-generate", "--dry-run"]) == 0
+
+    assert "parked for Clarify" in capsys.readouterr().out
+    conn = connect(db)
+    assert conn.execute("SELECT COUNT(*) FROM unmatched_messages").fetchone()[0] == 0
+    conn.close()
+
+
+# --- a forwarded alert stores only the picked job's lines (ING-1e) ----------
+
+_ALERT_FORWARD_BODY = "\n".join(
+    [
+        "Begin forwarded message:",
+        "",
+        'From: "Indeed" <donotreply@jobalert.indeed.com>',
+        "Subject: Staff Engineer at Fanfare Inc. 1 more job in Remote",
+        "",
+        "Senior Software Engineer <https://www.indeed.com/rc/clk/dl?jk=aaa111&from=ja>",
+        "Blockworks",
+        "Remote",
+        "Staff Engineer <https://www.indeed.com/rc/clk/dl?jk=bbb222&from=ja>",
+        "Fanfare Inc.",
+        "New York, NY",
+        "$144,000 - $237,000 a year",
+    ]
+)
+
+
+def _alert_forward(mid: str) -> EmailMessage:
+    return EmailMessage(
+        id=mid,
+        thread_id=f"t-{mid}",
+        from_address="Shawn Becker <scbboston@gmail.com>",
+        subject="Fwd: Staff Engineer at Fanfare Inc. 1 more job in Remote",
+        body_plain=_ALERT_FORWARD_BODY,
+        label_ids=["INBOX"],
+    )
+
+
+def test_forwarded_alert_stores_only_the_picked_job_new_and_repeat(monkeypatch, mock_gmail, tmp_path: Path):
+    from job_tracker.pipeline import triage as triage_mod
+
+    db = tmp_path / "leads.db"
+    _gmail_writes(monkeypatch)
+    monkeypatch.setattr(triage_mod, "resolve_jd_text", lambda *a, **k: ("", False, ""))
+    monkeypatch.setattr(triage_cli, "triage_message", lambda *a, **k: pytest.fail("a pick is not a digest"))
+
+    _run_messages(monkeypatch, db, [_alert_forward("fwd-a")])
+    _run_messages(monkeypatch, db, [_alert_forward("fwd-b")])
+
+    conn = connect(db)
+    assert conn.execute("SELECT COUNT(*) FROM job_leads").fetchone()[0] == 1
+    bodies = [r["body_text"] for r in conn.execute("SELECT body_text FROM job_conversations ORDER BY id")]
+    conn.close()
+    assert len(bodies) >= 1
+    for body in bodies:
+        assert "Title: Staff Engineer" in body and "Company: Fanfare Inc." in body
+        assert "Link: https://www.indeed.com/viewjob?jk=bbb222" in body
+        assert "Blockworks" not in body

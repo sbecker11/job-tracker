@@ -14,6 +14,7 @@ from job_tracker.pipeline.self_forward import (
     forward_contact,
     forwarded_block,
     pick_posting,
+    picked_listing_text,
     posting_url,
     repeat_lead,
 )
@@ -454,3 +455,41 @@ def test_a_deleted_lead_is_never_a_repeat_target(tmp_path):
 def test_an_unreadable_forward_is_never_a_repeat(tmp_path):
     conn = connect(tmp_path / "leads.db")
     assert repeat_lead(conn, _forward("nothing forwarded")) is None
+
+
+# --- the picked job's own lines (ING-1e) -------------------------------------
+
+
+def test_picked_listing_text_keeps_only_the_picked_jobs_fields():
+    text = picked_listing_text(_forward(INDEED))
+    assert text == "\n".join(
+        [
+            'Forwarded by Shawn from "Indeed" <donotreply@jobalert.indeed.com> — Staff Full Stack Engineer - '
+            "Partnerships at Fanfare Inc. 15 more full stack developer jobs in Remote",
+            "Title: Staff Full Stack Engineer - Partnerships",
+            "Company: Fanfare Inc.",
+            "Location: New York, NY",
+            "Pay: $144,000 - $237,000 a year",
+            "Link: https://www.indeed.com/viewjob?jk=bbb222",
+        ]
+    )
+    assert "Blockworks" not in text
+
+
+def test_picked_listing_text_leaves_out_missing_fields():
+    text = picked_listing_text(_forward(BEBEE, subject="Fwd: Data Engineer — Salt Lake City"))
+    assert "Title: Data Engineer" in text and "Company: Northwind Data" in text
+    assert "Location: Salt Lake City" in text
+    assert "Pay:" not in text
+    assert "Link: https://bebee.com/us/jobs/data-engineer-northwind-slc" in text
+    assert "Other Co" not in text
+
+
+def test_picked_listing_text_reads_hourly_pay():
+    text = picked_listing_text(_forward(ZIP_DIGEST))
+    assert "Pay: $40 - $125/hr" in text
+
+
+@pytest.mark.parametrize("body", ["", "FYI", _nested_pitch()])
+def test_no_listing_means_no_picked_text(body):
+    assert picked_listing_text(_forward(body, subject="Fwd: Senior Data Engineer - remote W2")) is None

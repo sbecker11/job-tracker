@@ -288,6 +288,50 @@ def _fold(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[—–-]", "-", text)).strip().casefold()
 
 
+def _best_listing(block: ForwardedBlock, listings: list[_Listing]) -> tuple[_Listing, bool]:
+    """The listing the alert's subject names (title, then company), else its
+    first listing; and whether the subject named it."""
+    subject = _fold(_SUBJECT_TAIL.sub("", block.subject))
+
+    def rank(listing: _Listing) -> tuple[int, int, int]:
+        title_named = int(bool(listing.title) and _fold(listing.title) in subject)
+        company_named = int(bool(listing.company) and _fold(listing.company) in subject)
+        return (title_named + company_named, title_named, -listing.index)
+
+    best = max(listings, key=rank)
+    return best, rank(best)[0] > 0
+
+
+_PAY = re.compile(r"\$\s?\d[\d,.]*(?:\s?[kK])?(?:\s*[-–—]\s*\$\s?\d[\d,.]*(?:\s?[kK])?)?(?:\s*/\s*\w+|\s+(?:a|an|per)\s+\w+)?")
+
+
+def picked_listing_text(message: EmailMessage) -> str | None:
+    """The picked job's own lines from a forwarded alert (ING-1e): title,
+    company, location, pay and link, with the alert's sender and subject.
+
+    What a forward's conversation stores and its history shows, instead of
+    the whole digest. None when the forward carries no alert listing (a
+    recruiter's own email keeps its full text)."""
+    try:
+        block = forwarded_block(message)
+    except SelfForwardError:
+        return None
+    listings = _listings(block.lines)
+    if not listings:
+        return None
+    best, _ = _best_listing(block, listings)
+    pay = next((m.group(0).strip() for ln in best.lines for m in [_PAY.search(ln)] if m), "")
+    fields = [
+        ("Title", best.title),
+        ("Company", best.company),
+        ("Location", best.location),
+        ("Pay", pay),
+        ("Link", posting_url(best.url)),
+    ]
+    head = f"Forwarded by Shawn from {block.sender}" + (f" — {block.subject}" if block.subject else "")
+    return "\n".join([head, *(f"{name}: {value}" for name, value in fields if value)])
+
+
 def pick_posting(message: EmailMessage) -> ExtractedRole:
     """The one posting Shawn picked by forwarding this alert."""
     block = forwarded_block(message)
@@ -311,21 +355,14 @@ def pick_posting(message: EmailMessage) -> ExtractedRole:
                 [f"Forwarded by Shawn from {block.sender}", f"Subject: {block.subject}", *block.lines[:12]]
             ),
         )
-    subject = _fold(_SUBJECT_TAIL.sub("", block.subject))
-
-    def rank(listing: _Listing) -> tuple[int, int, int]:
-        title_named = int(bool(listing.title) and _fold(listing.title) in subject)
-        company_named = int(bool(listing.company) and _fold(listing.company) in subject)
-        return (title_named + company_named, title_named, -listing.index)
-
-    best = max(listings, key=rank)
+    best, named = _best_listing(block, listings)
     snippet_lines = [f"Forwarded by Shawn from {block.sender}", f"Subject: {block.subject}", *best.lines]
     return ExtractedRole(
         company=best.company,
         title=best.title,
         apply_url=posting_url(best.url),
         source=SOURCE,
-        confidence=0.9 if rank(best)[0] else 0.7,
+        confidence=0.9 if named else 0.7,
         snippet="\n".join(snippet_lines),
     )
 

@@ -561,3 +561,64 @@ def test_linkedin_footer_is_removed_where_it_sits_and_later_text_is_kept():
     for gone in ("intended for", "Learn why", "Unsubscribe", "Help:", "LinkedIn Corporation", "midToken"):
         assert gone not in cleaned
 
+
+
+# --- a forwarded job alert shows only the picked job (ING-1e) ---------------
+
+_DIGEST_SUMMARY = "Fwd: Staff Engineer at Fanfare Inc. 1 more job in Remote"
+_DIGEST_BODY = "\n".join(
+    [
+        _DIGEST_SUMMARY,
+        'Begin forwarded message: From: "Indeed" Subject: Staff Engineer at Fanfare Inc.',
+        "> Begin forwarded message:",
+        ">",
+        '> From: "Indeed" <donotreply@jobalert.indeed.com>',
+        "> Subject: Staff Engineer at Fanfare Inc. 1 more job in Remote",
+        ">",
+        "> Senior Software Engineer <https://www.indeed.com/rc/clk/dl?jk=aaa111&from=ja>",
+        "> Blockworks",
+        "> Remote",
+        "> Staff Engineer <https://www.indeed.com/rc/clk/dl?jk=bbb222&from=ja>",
+        "> Fanfare Inc.",
+        "> New York, NY",
+        "> $144,000 - $237,000 a year",
+        "> Unsubscribe <https://subscriptions.indeed.com/x>",
+    ]
+)
+
+
+def _export_one(tmp_path: Path, summary: str, body: str) -> str:
+    from job_tracker.cli.export_communications import export_job_history
+
+    db_path = tmp_path / "leads.db"
+    conn = connect(db_path)
+    lead = JobLead(company="Fanfare Inc.", title="Staff Engineer", source_message_id="m1", source_label="self-forward")
+    upsert_lead(conn, lead)
+    add_job_conversation(
+        conn, JobConversation(job_key=lead.normalized_key, direction="inbound", summary=summary, body_text=body)
+    )
+    conn.close()
+    result = export_job_history(
+        company="Fanfare Inc.", title="Staff Engineer", job_key=lead.normalized_key,
+        db_path=db_path, output_root=tmp_path / "out",
+    )
+    return Path(result["path"]).read_text(encoding="utf-8")
+
+
+def test_history_shows_only_the_picked_job_of_a_stored_digest(tmp_path: Path):
+    text = _export_one(tmp_path, _DIGEST_SUMMARY, _DIGEST_BODY)
+
+    assert "Title: Staff Engineer\nCompany: Fanfare Inc.\nLocation: New York, NY" in text
+    assert "Pay: $144,000 - $237,000 a year" in text
+    assert "Link: https://www.indeed.com/viewjob?jk=bbb222" in text
+    assert "Blockworks" not in text and "Unsubscribe" not in text
+
+
+def test_history_keeps_a_forwarded_recruiter_email_in_full(tmp_path: Path):
+    body = (
+        "Fwd: Checking in\n> Begin forwarded message:\n>\n> From: Jane Doe <jane@northwind.example>\n"
+        "> Subject: Checking in\n>\n> Hi Shawn, are you free for a quick call this week?\n"
+    )
+    text = _export_one(tmp_path, "Fwd: Checking in", body)
+    assert "quick call" in text
+    assert "Title:" not in text

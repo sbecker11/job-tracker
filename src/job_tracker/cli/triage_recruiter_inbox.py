@@ -108,9 +108,9 @@ from job_tracker.pipeline.llm_apply import DEFAULT_MODEL, DEFAULT_OUTPUT_ROOT
 from job_tracker.pipeline.llm_extract import DEFAULT_MODEL as DEFAULT_LLM_EXTRACT_MODEL
 from job_tracker.pipeline.llm_interview import extract_interview_details_llm
 from job_tracker.pipeline.contact_intake import record_message_contact
-from job_tracker.pipeline.models import JobConversation
+from job_tracker.pipeline.models import JobConversation, UnmatchedMessage
 from job_tracker.pipeline.pending_workflow import skip_on_pass_verdict
-from job_tracker.pipeline.self_forward import repeat_lead
+from job_tracker.pipeline.self_forward import picked_listing_text, repeat_lead
 from job_tracker.pipeline.post_application import (
     PostApplicationLabel,
     apply_post_application_signal,
@@ -128,6 +128,7 @@ from job_tracker.pipeline.store import (
     is_self_forward,
     processed_at,
     record_message_processed,
+    record_unmatched_message,
     update_llm_evaluation,
     upsert_lead,
 )
@@ -221,7 +222,7 @@ def _link_existing_conversation(
             summary=conversation_summary,
             thread_id=message.thread_id,
             rfc_message_id=message.rfc_message_id,
-            body_text=message.combined_text,
+            body_text=_stored_body(message),
         ),
     )
     if linked_label_id is not None:
@@ -237,8 +238,18 @@ def _single_role_thread_fields(message, result) -> dict:
     return {
         "thread_id": message.thread_id,
         "rfc_message_id": message.rfc_message_id,
-        "body_text": message.combined_text,
+        "body_text": _stored_body(message),
     }
+
+
+def _stored_body(message) -> str:
+    """What a conversation keeps of a message: a forwarded job alert keeps
+    only the picked job's lines (ING-1e), anything else its full text."""
+    if is_self_forward(message.from_address, message.subject):
+        picked = picked_listing_text(message)
+        if picked:
+            return picked
+    return message.combined_text
 
 
 def _print_result(result, *, dry_run: bool) -> None:
@@ -563,6 +574,39 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     if result.extraction_issue:
                         print(f"\n[ERROR] {message_id}: {result.extraction_issue}", file=sys.stderr)
+                    # No posting in it, but still a person's message (ING-1d):
+                    # match it to a lead as the poster's own mail, else park it
+                    # as unmatched so it becomes a Clarify card.
+                    poster = result.forwarded_message
+                    if poster is not None:
+                        poster_outcome = match_message_to_job(conn, poster, direction="inbound")
+                        if poster_outcome.matched:
+                            _link_existing_conversation(
+                                conn,
+                                service,
+                                poster,
+                                poster_outcome,
+                                linked_label_id,
+                                dry_run=args.dry_run,
+                                use_llm_fallback=args.llm_fallback,
+                                llm_extraction_model=args.llm_extraction_model,
+                            )
+                            linked_to_existing_count += 1
+                            continue
+                        if not args.dry_run:
+                            record_unmatched_message(
+                                conn,
+                                UnmatchedMessage(
+                                    message_id=poster.id,
+                                    thread_id=poster.thread_id,
+                                    direction="inbound",
+                                    from_address=poster.from_address,
+                                    to_address=poster.to_address,
+                                    subject=poster.subject,
+                                    body_text=poster.combined_text,
+                                ),
+                            )
+                        print(f"  [UNMATCHED] forward from {poster.from_address} parked for Clarify (ING-1d)")
                 else:
                     result = triage_message(
                         message,

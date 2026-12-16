@@ -26,6 +26,8 @@ def test_platform_senders_on_one_lead_do_not_match(tmp_path: Path):
             "no-reply@alerts.talent.com",
             "no-reply@us.adzunajobs.com",
             "noreply@joblookup.com",
+            "jobs@pmail.jobhat.com",
+            "jobs@umail.jobhat.com",
         )
     ):
         _lead_with_contact(conn, f"Board{i}", email=address)

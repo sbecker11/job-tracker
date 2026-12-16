@@ -2512,6 +2512,10 @@ _GENERIC_RELAY_DOMAINS = frozenset(
         "adzuna.com",
         "adzunajobs.com",
         "jobcase.com",
+        # JobHat (2026-12-15): jobs@pmail.jobhat.com sat on one "Marriott /
+        # Stay At Home Position" stub, and 199 unrelated JobHat/Jobcase
+        # alerts (BYU, the Church, Intermountain …) were matched onto it.
+        "jobhat.com",
         "joblookup.com",
         "ziprecruiter.com",
         "glassdoor.com",

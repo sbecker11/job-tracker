@@ -39,7 +39,7 @@ from job_tracker.pipeline.llm_extract import DEFAULT_MODEL as DEFAULT_LLM_EXTRAC
 from job_tracker.pipeline.llm_extract import extract_roles_llm, extract_roles_llm_cached
 from job_tracker.pipeline.models import JobLead
 from job_tracker.pipeline.run import choose_apply_url, resolve_jd_text
-from job_tracker.pipeline.self_forward import SelfForwardError, pick_posting
+from job_tracker.pipeline.self_forward import SelfForwardError, forwarded_block, pick_posting
 from job_tracker.pipeline.store import (
     DEFAULT_REJECTION_COOLDOWN_DAYS,
     find_recent_rejection,
@@ -109,6 +109,11 @@ class MessageTriageResult:
     # A posting Shawn forwarded to himself (triage_self_forward): its lead is
     # never auto-skipped and carries no contact from the alert's signature.
     is_pick: bool = False
+    # A forward with no posting in it (a recruiter's note, a Google Voice
+    # text or voicemail transcript): the poster's own message, read out of
+    # the forward, for the caller to match to a lead or park as unmatched
+    # (ING-1d). None for every other result.
+    forwarded_message: EmailMessage | None = None
 
 
 def _extract_roles_with_fallback(
@@ -434,6 +439,38 @@ def _score_roles(
     return role_outcomes
 
 
+def forward_as_message(message: EmailMessage) -> EmailMessage | None:
+    """The poster's own message inside a forward that names no posting (ING-1d).
+
+    A recruiter's note with no "Position:" line, or a Google Voice text or
+    voicemail transcript, still tells Shawn who wrote and what they said. It
+    keeps the forward's Gmail id and thread so labels land on the forward,
+    and takes its sender, subject and body from the forwarded block, so it
+    can be matched to a lead or parked like mail the poster sent directly.
+    None when the forward has no readable poster or says nothing."""
+    try:
+        block = forwarded_block(message)
+    except SelfForwardError:
+        return None
+    body = "\n".join(block.lines).strip()
+    if not body or not block.address:
+        return None
+    # The bare address: contact matching (MAT-1 tier 2) compares addresses,
+    # not "Name <address>" strings.
+    return EmailMessage(
+        id=message.id,
+        from_address=block.address,
+        subject=block.subject,
+        body_plain=body,
+        thread_id=message.thread_id,
+        date=message.date,
+        to_address=message.to_address,
+        label_ids=list(message.label_ids),
+        rfc_message_id=message.rfc_message_id,
+        references=list(message.references),
+    )
+
+
 def triage_self_forward(
     message: EmailMessage,
     *,
@@ -470,6 +507,7 @@ def triage_self_forward(
         result.extraction_complete = False
         result.extraction_issue = f"self-forward not read: {exc}"
         result.reason = result.extraction_issue
+        result.forwarded_message = forward_as_message(message)
         return result
 
     if conn is not None:
