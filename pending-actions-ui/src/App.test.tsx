@@ -374,7 +374,7 @@ describe('App: Check inbox now', () => {
 
 describe('App: Message sent? on a pitch with no lead', () => {
   async function openSteps(name: string) {
-    await click(button(rowFor(name), 'Show steps'))
+    await click(rowFor(name).querySelector<HTMLElement>('[data-primary]')!)
   }
 
   it('scans the Sent folder for an email pitch and remembers that it was answered', async () => {
@@ -456,7 +456,7 @@ describe('App: Message sent? on a pitch with no lead', () => {
 describe('App: after an action on a card', () => {
   it('hides the card, waits for its one-card update, and regenerates everything if that never comes', async () => {
     await start(standard({ clarify: [UNMATCHED_EMAIL] }))
-    await click(button(rowFor('Robin Example'), 'Show steps'))
+    await click(rowFor('Robin Example').querySelector<HTMLElement>('[data-primary]')!)
     const dismiss = button(rowFor('Robin Example'), 'Dismiss / marked replied') as HTMLAnchorElement
     expect(dismiss.getAttribute('href')).toBe('dlr://dismiss?kind=unmatched&message_id=gmail-900')
     await click(dismiss)
@@ -476,7 +476,7 @@ describe('App: after an action on a card', () => {
 
   it('does not regenerate everything when the one-card update arrives in time', async () => {
     await start(standard({ clarify: [UNMATCHED_EMAIL] }))
-    await click(button(rowFor('Robin Example'), 'Show steps'))
+    await click(rowFor('Robin Example').querySelector<HTMLElement>('[data-primary]')!)
     await click(button(rowFor('Robin Example'), 'Dismiss / marked replied'))
     served = regenerated('2026-11-05T10:05:05.000Z', { clarify: [] })
     await advance(1_500)

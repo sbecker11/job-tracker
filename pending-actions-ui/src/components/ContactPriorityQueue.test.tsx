@@ -154,11 +154,19 @@ function nextAction(r: Element): string {
   return r.querySelector('.next-action')?.textContent ?? ''
 }
 
-/** The row's Open reply / Open follow-up / Manage lead button. */
+/** The row's state-driven primary button (Reply / Apply / Follow up). */
+function primary(r: ParentNode): HTMLButtonElement {
+  const found = r.querySelector<HTMLButtonElement>('.priority-actions button[data-primary]')
+  if (!found) throw new Error('no primary button')
+  return found
+}
+
+/** The button that opens the Manage panel: the primary Reply / Follow up, else Manage lead. */
 function manage(r: Element): HTMLButtonElement {
-  const found = [...r.querySelectorAll<HTMLButtonElement>('.priority-actions button')].find((b) =>
-    /Open reply|Open follow-up|Manage lead/.test(b.textContent ?? ''),
-  )
+  const buttons = [...r.querySelectorAll<HTMLButtonElement>('.priority-actions button')]
+  const found =
+    buttons.find((b) => /^Manage lead [▾▲]$/.test(b.textContent ?? '')) ??
+    buttons.find((b) => b.hasAttribute('data-primary') && /^(Reply|Follow up) [▾▲]$/.test(b.textContent ?? ''))
   if (!found) throw new Error('no Manage lead button')
   return found
 }
@@ -289,13 +297,13 @@ describe('ContactPriorityQueue list', () => {
       }),
     )
     const { host } = await show(items)
-    expect(actions(row(host, 'Acme'))).toEqual(['History', 'Show steps', 'Manage lead ▾'])
-    expect(actions(row(host, 'Globex'))).toEqual(['History', 'Show steps', 'Manage lead ▾'])
-    expect(actions(row(host, 'Initech'))).toEqual(['History', 'No send — waiting', 'Manage lead ▾'])
-    expect(actions(row(host, 'Hooli'))).toEqual(['History', 'Apply', 'Manage lead ▾'])
+    expect(actions(row(host, 'Acme'))).toEqual(['Reply ▾', 'History', 'Manage lead ▾'])
+    expect(actions(row(host, 'Globex'))).toEqual(['Apply ▾', 'History', 'Manage lead ▾'])
+    expect(actions(row(host, 'Initech'))).toEqual(['No send — waiting', 'History', 'Manage lead ▾'])
+    expect(actions(row(host, 'Hooli'))).toEqual(['History', 'Job posting ↗', 'Manage lead ▾'])
     expect(actions(row(host, 'Umbrella'))).toEqual(['History', 'Manage lead ▾'])
 
-    const apply = findButton(row(host, 'Hooli'), 'Apply')!
+    const apply = findButton(row(host, 'Hooli'), 'Job posting ↗')!
     expect(href(apply)).toBe('https://jobs.hooli.example/apply/123')
     expect(apply.getAttribute('target')).toBe('_blank')
     expect(href(findButton(row(host, 'Acme'), 'History'))).toBe('/api/view-comms?company=Acme&title=Data%20Engineer&key=acme%3A%3Adata%20engineer')
@@ -311,11 +319,11 @@ describe('ContactPriorityQueue list', () => {
       }),
     )
     const { host } = await show(items)
-    expect(nextAction(row(host, 'Acme'))).toBe('Reply to Pat about the rate.')
-    expect(nextAction(row(host, 'Globex'))).toBe('Send the package to Sam.')
-    expect(nextAction(row(host, 'Initech'))).toBe('YOUR ACTION: See stage chip and use the buttons on the right.')
+    expect(nextAction(row(host, 'Acme'))).toBe('Next: Reply to Pat about the rate.')
+    expect(nextAction(row(host, 'Globex'))).toBe('Next: Send the package to Sam.')
+    expect(nextAction(row(host, 'Initech'))).toBe('Next: See the stage chip and use the buttons on the right.')
     expect(nextAction(row(host, 'Umbrella'))).toBe(
-      'Closed — browse history or update status if this should still be active.',
+      'Next: Closed — browse history or update status if this should still be active.',
     )
   })
 
@@ -395,14 +403,22 @@ describe('ContactPriorityQueue lead heading', () => {
     expect(leadText(rows(host)[0])).toBe('Acme — Data Engineer')
   })
 
-  it('shows only the part it has, and drops History when either is missing', async () => {
+  it('shows only the part it has, and keeps History in place but disabled when either is missing', async () => {
+    const historyControl = (r: Element) =>
+      [...r.querySelector('.priority-actions')!.children].find((c) => c.textContent === 'History')!
     const view = await show(clarify({ title: '', subject: '' }))
     expect(leadText(rows(view.host)[0])).toBe('Acme')
-    expect(actions(rows(view.host)[0])).not.toContain('History')
+    expect(actions(rows(view.host)[0])).toEqual(['Reply ▾', 'History', 'Manage lead ▾'])
+    expect(historyControl(rows(view.host)[0]).className).toBe('btn disabled')
 
     await view.rerender(queue(clarify({ company: '' })))
     expect(leadText(rows(view.host)[0])).toBe('Data Engineer')
-    expect(actions(rows(view.host)[0])).not.toContain('History')
+    expect(historyControl(rows(view.host)[0]).tagName).toBe('SPAN')
+  })
+
+  it('calls a company_TBD placeholder "Unknown company"', async () => {
+    const { host } = await show(clarify({ company: 'company_TBD' }))
+    expect(leadText(rows(host)[0])).toBe('Unknown company — Data Engineer')
   })
 
   it('falls back to the recruiter\'s name, then to "(unnamed lead)"', async () => {
@@ -792,6 +808,40 @@ describe('ContactPriorityQueue jump to a lead', () => {
   })
 })
 
+describe('ContactPriorityQueue consistent primary action (CARD-22)', () => {
+  it('gives every recruiter-waiting card the same first button, with or without a draft or lead record', async () => {
+    for (const item of [
+      clarify({ draftReply: DRAFT, messageBody: PITCH, replyPlan: LINKEDIN_PLAN }),
+      clarify({}),
+      unmatched({ replyDue: true, unansweredDays: 3 }),
+    ]) {
+      const { host } = await show(item)
+      const r = rows(host)[0]
+      expect(actions(r)[0]).toBe('Reply ▾')
+      expect(primary(r).className).toBe('btn primary')
+      expect(primary(r).getAttribute('aria-expanded')).toBe('false')
+      await click(primary(r))
+      expect(primary(rows(host)[0]).textContent).toBe('Reply ▲')
+      cleanup()
+    }
+  })
+
+  it('leads a ready-to-apply lead with Apply ↗ to the posting', async () => {
+    const items = buildContactPriorityQueue(
+      payload({ decideApply: { readyToApply: [decideLead({ applyUrl: 'https://jobs.hooli.example/apply/123' })] } }),
+    )
+    const { host } = await show(items)
+    const r = row(host, 'Hooli')
+    expect(actions(r)).toEqual(['Apply ↗', 'History', 'Manage lead ▾'])
+    expect(href(findButton(r, 'Apply ↗'))).toBe('https://jobs.hooli.example/apply/123')
+  })
+
+  it('drops a YOUR ACTION: prefix so every card reads "Next: …"', async () => {
+    const { host } = await show(clarify({ nextAction: 'YOUR ACTION: Package is ready — submit it.' }))
+    expect(nextAction(rows(host)[0])).toBe('Next: Package is ready — submit it.')
+  })
+})
+
 describe('ContactPriorityQueue current status line', () => {
   it('says the recruiter is waiting and where the reply goes, with Open reply as step 1', async () => {
     const { host } = await show(clarify({ draftReply: DRAFT, messageBody: PITCH, replyPlan: LINKEDIN_PLAN }))
@@ -801,8 +851,8 @@ describe('ContactPriorityQueue current status line', () => {
     )
     expect(r.querySelector('.next-action-sendto')?.textContent).toBe('Send to: Pat Example · LinkedIn thread')
     expect(manage(r).className).toBe('btn primary')
-    expect(manage(r).querySelector('.step-badge')?.textContent).toBe('1')
-    expect(actions(r)).toEqual(['1Open reply ▾', 'History'])
+    expect(manage(r).querySelector('.step-badge')).toBeNull()
+    expect(actions(r)).toEqual(['Reply ▾', 'History'])
   })
 
   it('counts the days from the unanswered message when it knows them', async () => {
@@ -867,7 +917,7 @@ describe('ContactPriorityQueue current status line', () => {
     expect(r.querySelector('.next-action-sendto')?.textContent).toBe(
       'Send to: Lee Example · email lee@initech.example',
     )
-    expect(actions(r)).toEqual(['1Open follow-up ▾', 'History'])
+    expect(actions(r)).toEqual(['Follow up ▾', 'History'])
   })
 
   it('words the follow-up line for a recruiter with no name or an unknown wait', async () => {
@@ -901,7 +951,7 @@ describe('ContactPriorityQueue current status line', () => {
       )
       const r = rows(host)[0]
       expect(r.querySelector('.next-action-status')).toBeNull()
-      expect(nextAction(r)).toBe('Decide whether to keep chasing.')
+      expect(nextAction(r)).toBe('Next: Decide whether to keep chasing.')
       expect(actions(r)).toEqual(['History', 'Manage lead ▾'])
       expect(manage(r).className).toBe('btn link muted')
     },
@@ -914,7 +964,7 @@ describe('ContactPriorityQueue current status line', () => {
       'Current status: Pat Example is waiting on you (3d)',
     )
     expect(r.querySelector('.next-action-sendto')).toBeNull()
-    expect(actions(r)).toEqual(['Show steps'])
+    expect(actions(r)).toEqual(['Reply ▾', 'History'])
   })
 
   it('shows the plain next action for an unmatched email pitch, which is answered by a Sent-folder scan', async () => {
@@ -922,7 +972,7 @@ describe('ContactPriorityQueue current status line', () => {
       unmatched({ channel: 'email', replyDue: true, nextAction: 'Reply to the email.', replyPlan: PAT_EMAIL_PLAN }),
     )
     expect(host.querySelector('.next-action-status')).toBeNull()
-    expect(nextAction(rows(host)[0])).toBe('Reply to the email.')
+    expect(nextAction(rows(host)[0])).toBe('Next: Reply to the email.')
   })
 })
 
@@ -986,7 +1036,7 @@ describe('ContactPriorityQueue Manage lead', () => {
       { onLeadActioned },
     )
     await click(manage(rows(host)[0]))
-    expect(manage(rows(host)[0]).textContent).toBe('1Open reply ▲')
+    expect(manage(rows(host)[0]).textContent).toBe('Reply ▲')
     const form = panel(rows(host)[0])!
     expect(form.querySelector<HTMLSelectElement>('.manage-lead-action select')!.value).toBe('__reply__')
     expect(replyBox(form)!.value).toBe(DRAFT)
@@ -1156,7 +1206,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
     const r = rows(host)[0]
     expect(detail(r)).toBeNull()
 
-    await click(button(r, 'Show steps'))
+    await click(primary(r))
     expect(card(r).className).toBe('priority-row open')
     expect(detail(r)!.querySelector('details.original-message summary')?.textContent).toBe(
       'Original message from Pat Example',
@@ -1171,7 +1221,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
     await type(area, 'one\ntwo\nthree\nfour\nfive\nsix\nseven\neight')
     expect(replyBox(detail(r)!)!.getAttribute('rows')).toBe('9')
 
-    await click(button(r, 'Hide steps'))
+    await click(primary(r))
     expect(detail(r)).toBeNull()
     expect(card(r).className).toBe('priority-row')
   })
@@ -1179,15 +1229,15 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
   it('opens one pitch at a time', async () => {
     const items = [...unmatched(), ...unmatched({ messageId: 'imap:INBOX:4343', subject: 'Another role' })]
     const { host } = await show(items)
-    await click(button(row(host, 'Contract role'), 'Show steps'))
-    await click(button(row(host, 'Another role'), 'Show steps'))
+    await click(primary(row(host, 'Contract role')))
+    await click(primary(row(host, 'Another role')))
     expect(detail(row(host, 'Contract role'))).toBeNull()
     expect(detail(row(host, 'Another role'))).not.toBeNull()
   })
 
   it('calls an unnamed sender "recruiter" and leaves the original out when the pitch has no text', async () => {
     const view = await show(unmatched({ recruiterName: '' }))
-    await click(button(view.host, 'Show steps'))
+    await click(primary(view.host))
     expect(view.host.querySelector('details.original-message summary')?.textContent).toBe(
       'Original message from recruiter',
     )
@@ -1198,7 +1248,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
 
   it('gives an empty reply box when no draft was generated, with nothing to copy or log yet', async () => {
     const { host } = await show(unmatched({ draftReply: undefined }))
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     expect(detail(rows(host)[0])!.querySelector('.empty-hint')?.textContent).toBe(NO_DRAFT_HINT)
     expect(replyBox(host)!.value).toBe('')
     expect((button(host, 'Copy message') as HTMLButtonElement).disabled).toBe(true)
@@ -1209,7 +1259,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
     const posted = stubLogApi()
     const onReplyRecorded = vi.fn()
     const { host } = await show(unmatched({ draftReply: undefined }), { onReplyRecorded })
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     await type(replyBox(host)!, 'Hi Pat, Tuesday works.')
     expect((button(host, 'Message sent?') as HTMLButtonElement).disabled).toBe(false)
     await click(button(host, 'Message sent?'))
@@ -1227,7 +1277,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
 
   it('turns Send message on after the copy, pointing at the LinkedIn conversation', async () => {
     const { host } = await show(unmatched())
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     const steps = detail(rows(host)[0])!
     expect(button(steps, 'Send message').tagName).toBe('SPAN')
 
@@ -1240,7 +1290,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
 
   it('writes a quality fix back into the reply', async () => {
     const { host } = await show(unmatched())
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     const steps = detail(rows(host)[0])!
     await click(button(steps, 'Copy message'))
     expect(steps.querySelector('.quality-title')?.textContent).toBe('Quality check — 1 suggestion before you copy')
@@ -1257,7 +1307,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
     const onReplySent = vi.fn()
     const items = unmatched()
     const { host } = await show(items, { onReplyRecorded, onReplySent })
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     const steps = detail(rows(host)[0])!
     const edited = `${DRAFT}\n\nTuesday works.`
     await type(replyBox(steps)!, edited)
@@ -1278,7 +1328,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
     stubLogApi({ ok: false, error: 'No such inbound message.' })
     const onReplyRecorded = vi.fn()
     const { host } = await show(unmatched(), { onReplyRecorded })
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     const steps = detail(rows(host)[0])!
     await click(button(steps, 'Message sent?'))
     expect(steps.querySelector('.quality-review[role="status"]')?.textContent).toBe('No such inbound message.')
@@ -1291,7 +1341,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
     const { host } = await show(unmatched({ channel: 'email', emailIsLinkedInRelay: true }), {
       onReplyRecorded: vi.fn(),
     })
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     await click(button(host, 'Message sent?'))
     expect(posted.map((p) => p.body.scheme)).toEqual(['recordreply'])
   })
@@ -1299,7 +1349,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
   it('locks Message sent once the page knows the reply was recorded, and shows it logging until then', async () => {
     const items = unmatched()
     const view = await show(items, { replyRecordPending: { [MESSAGE_ID]: 1 } })
-    await click(button(view.host, 'Show steps'))
+    await click(primary(view.host))
     expect(findButton(view.host, 'Logging…')).toBeDefined()
 
     await view.rerender(
@@ -1314,7 +1364,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
     const onReplyRecorded = vi.fn()
     const items = unmatched({ channel: 'email', messageId: 'gmail:abc123', replyPlan: PAT_EMAIL_PLAN })
     const { host } = await show(items, { onReplySent, onReplyRecorded })
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     await click(button(host, 'Message sent?'))
     expect(onReplySent).toHaveBeenCalledTimes(1)
     expect(onReplySent).toHaveBeenCalledWith(items[0])
@@ -1325,7 +1375,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
   it('shows that scan running, and has no Message sent to click when the page cannot scan', async () => {
     const items = unmatched({ channel: 'email', messageId: 'gmail:abc123', replyPlan: PAT_EMAIL_PLAN })
     const view = await show(items, { onReplySent: vi.fn(), replyScanningId: 'gmail:abc123' })
-    await click(button(view.host, 'Show steps'))
+    await click(primary(view.host))
     expect((button(view.host, 'Logging…') as HTMLButtonElement).disabled).toBe(true)
 
     await view.rerender(queue(items, { onReplySent: vi.fn(), replyScanningId: 'some-other-row' }))
@@ -1341,7 +1391,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
     const onReplySent = vi.fn()
     const items = unmatched({ channel: 'email', messageId: 'gmail:abc123', replyPlan: PAT_EMAIL_PLAN })
     const view = await show(items, { onReplySent, replyScanningId: 'some-other-row', replyScanBusy: true })
-    await click(button(view.host, 'Show steps'))
+    await click(primary(view.host))
     const off = button(view.host, 'Message sent?') as HTMLButtonElement
     expect(off.disabled).toBe(true)
     await click(off)
@@ -1356,7 +1406,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
   it('locks Message sent by the reply id when the pitch has no message id', async () => {
     const items = unmatched({ kind: 'lead', messageId: undefined, replyId: 'reply-77' })
     const { host } = await show(items, { onReplySent: vi.fn(), replySentDone: { 'reply-77': true }, declineReasons: REASONS })
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     expect((button(host, 'Message sent ✓') as HTMLButtonElement).disabled).toBe(true)
     // Nothing to decline against without the inbound message's id.
     expect(host.querySelector('.unmatched-decline')).toBeNull()
@@ -1366,7 +1416,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
   it('declines the pitch with a reason, without a letter, and drops the row', async () => {
     const onLeadActioned = vi.fn()
     const view = await show(unmatched(), { declineReasons: REASONS, onLeadActioned })
-    await click(button(view.host, 'Show steps'))
+    await click(primary(view.host))
     const decline = view.host.querySelector<HTMLAnchorElement>('.unmatched-decline a.btn')!
     const url = new URL(href(decline)!)
     expect(url.protocol).toBe('declinelead:')
@@ -1388,7 +1438,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
   it('dismisses the pitch through the dismiss helper and drops the row', async () => {
     const onLeadActioned = vi.fn()
     const { host } = await show(unmatched(), { onLeadActioned })
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     const dismiss = button(host, 'Dismiss / marked replied')
     expect(href(dismiss)).toBe(`dlr://dismiss?kind=unmatched&message_id=${encodeURIComponent(MESSAGE_ID)}`)
     await click(dismiss)
@@ -1409,7 +1459,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
       ],
     })
     const { host } = await show(unmatched({ replyPlan: plan }))
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     const steps = detail(rows(host)[0])!
     const others = [...steps.querySelectorAll<HTMLAnchorElement>('.secondary-actions a[target="_blank"]')]
     // The text route sends and logs by itself, so it is not offered here.
@@ -1442,7 +1492,7 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
       ],
     })
     const { host } = await show(unmatched({ replyPlan: plan }))
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     const steps = detail(rows(host)[0])!
     await type(replyBox(steps)!, 'Hi Pat,\n\nTuesday works.')
     const email = button(steps, 'Email Pat')
@@ -1463,14 +1513,14 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
       ],
     })
     const { host } = await show(unmatched({ replyPlan: plan, draftReply: undefined }))
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     await click(button(host, 'Reply on LinkedIn — Paste into the thread.'))
     expect(writeText).not.toHaveBeenCalled()
   })
 
   it('has no route links, and Send message stays off, when the pitch has no way to answer on file', async () => {
     const { host } = await show(unmatched({ replyPlan: undefined }))
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     const steps = detail(rows(host)[0])!
     expect(steps.querySelectorAll('.secondary-actions a[target="_blank"]')).toHaveLength(0)
     await copyMessage(steps)
@@ -1486,7 +1536,7 @@ describe('ContactPriorityQueue steps for a tracked Clarify lead with no draft', 
       onLeadActioned,
       declineReasons: REASONS,
     })
-    await click(button(view.host, 'Show steps'))
+    await click(primary(view.host))
     await type(replyBox(view.host)!, 'Hi Pat, Tuesday works.')
     await click(button(view.host, 'Message sent?'))
     expect(posted.map((p) => p.body)).toEqual([
@@ -1507,7 +1557,7 @@ describe('ContactPriorityQueue steps for a tracked Clarify lead with no draft', 
   it('logs it as a LinkedIn message on a new lead by default', async () => {
     const posted = stubLogApi()
     const { host } = await show(clarify())
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     await type(replyBox(host)!, 'Hi Pat, Tuesday works.')
     await click(button(host, 'Message sent?'))
     expect(posted.map((p) => p.body)).toEqual([
@@ -1527,7 +1577,7 @@ describe('ContactPriorityQueue steps for a tracked Clarify lead with no draft', 
     const posted = stubLogApi()
     const onLeadActioned = vi.fn()
     const { host } = await show(clarify(), { onLeadActioned })
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     expect(detail(rows(host)[0])!.querySelector('.empty-hint')?.textContent).toBe(NO_DRAFT_HINT)
     expect(replyBox(host)!.value).toBe('')
     const sent = button(host, 'Message sent?') as HTMLButtonElement
@@ -1545,7 +1595,7 @@ describe('ContactPriorityQueue steps for a tracked Clarify lead with no draft', 
   it('dismisses by lead key', async () => {
     const onLeadActioned = vi.fn()
     const { host } = await show(clarify({ messageId: 'gmail:abc123' }), { onLeadActioned })
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     const dismiss = button(host, 'Dismiss / marked replied')
     expect(href(dismiss)).toBe(
       `dlr://dismiss?kind=lead&key=${encodeURIComponent(ACME_KEY)}&message_id=${encodeURIComponent('gmail:abc123')}`,
@@ -1560,7 +1610,7 @@ describe('ContactPriorityQueue steps for Send résumé', () => {
     const { host } = await show(
       send({ draftReply: DRAFT_SAM, folderPath: 'Globex/ML Engineer', replyPlan: replyPlan() }),
     )
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     const steps = [...detail(rows(host)[0])!.querySelectorAll('.step-list > li')]
     expect(steps).toHaveLength(3)
     expect(steps[0].textContent).toContain('Generate package — résumé + cover are not on disk yet')
@@ -1579,7 +1629,7 @@ describe('ContactPriorityQueue steps for Send résumé', () => {
       send({ draftReply: DRAFT_SAM, folderPath: 'Globex/ML Engineer', packageReady: true, replyPlan: replyPlan() }),
       { onLeadActioned },
     )
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     const steps = detail(rows(host)[0])!
     expect(steps.querySelectorAll('.step-list > li')).toHaveLength(2)
     expect(steps.textContent).not.toContain('Generate package')
@@ -1594,7 +1644,7 @@ describe('ContactPriorityQueue steps for Send résumé', () => {
 
   it('says so when the lead has no folder, and calls an unknown contact "recruiter"', async () => {
     const { host } = await show(send({ recruiterName: '', recruiterEmail: '' }))
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     const steps = [...detail(rows(host)[0])!.querySelectorAll('.step-list > li')]
     expect(steps[1].querySelector('span.btn.disabled')?.textContent).toBe('No folder path')
     expect(findButton(steps[1], 'Open in Finder')).toBeUndefined()
@@ -1609,7 +1659,7 @@ describe('ContactPriorityQueue steps for Send résumé', () => {
   it('logs what is written into the empty box of a Send résumé card with no draft', async () => {
     const posted = stubLogApi()
     const { host } = await show(send())
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     await type(replyBox(host)!, 'Hi Sam, the résumé is attached.')
     await click(button(host, 'Message sent?'))
     expect(posted.map((p) => p.body)).toEqual([
@@ -1625,7 +1675,7 @@ describe('ContactPriorityQueue steps for Send résumé', () => {
 
   it('sends by email after the copy, with the edited message filled in', async () => {
     const { host } = await show(send({ draftReply: DRAFT_SAM, replyPlan: replyPlan() }))
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     const steps = detail(rows(host)[0])!
     const edited = `${DRAFT_SAM}\n\nHappy to talk any afternoon.`
     await type(replyBox(steps)!, edited)
@@ -1639,7 +1689,7 @@ describe('ContactPriorityQueue steps for Send résumé', () => {
 
   it('writes a quality fix back into the message', async () => {
     const { host } = await show(send({ draftReply: DRAFT_SAM, replyPlan: replyPlan() }))
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     const steps = detail(rows(host)[0])!
     await click(button(steps, 'Copy message'))
     await click(button(steps, 'Apply fix'))
@@ -1649,7 +1699,7 @@ describe('ContactPriorityQueue steps for Send résumé', () => {
   it('logs the message as sent on the lead, at "package generated" unless the lead has a status', async () => {
     const posted = stubLogApi()
     const view = await show(send({ draftReply: DRAFT_SAM, replyPlan: replyPlan() }))
-    await click(button(view.host, 'Show steps'))
+    await click(primary(view.host))
     await click(button(view.host, 'Message sent?'))
     expect(posted.map((p) => p.body)).toEqual([
       {
@@ -1668,7 +1718,7 @@ describe('ContactPriorityQueue steps for Send résumé', () => {
     const { host } = await show(
       send({ draftReply: DRAFT_SAM, replyPlan: replyPlan(), status: 'pursued', channel: 'linkedin' }),
     )
-    await click(button(host, 'Show steps'))
+    await click(primary(host))
     await click(button(host, 'Message sent?'))
     expect(posted.map((p) => p.body)).toEqual([
       { scheme: 'leadstatus', key: GLOBEX_KEY, status: 'pursued', sent_channel: 'linkedin', sent_message: DRAFT_SAM },
@@ -1678,8 +1728,8 @@ describe('ContactPriorityQueue steps for Send résumé', () => {
   it('has nothing to log against, and no Manage lead, for a row with no lead key', async () => {
     const [item] = send({ draftReply: DRAFT_SAM, replyPlan: replyPlan(), packageReady: true })
     const { host } = await show([{ ...item, normalizedKey: undefined }])
-    expect(actions(rows(host)[0])).toEqual(['History', 'Show steps'])
-    await click(button(host, 'Show steps'))
+    expect(actions(rows(host)[0])).toEqual(['Apply ▾', 'History'])
+    await click(primary(host))
     expect((button(host, 'Message sent?') as HTMLButtonElement).disabled).toBe(true)
     expect(findButton(host, 'Package sent?')).toBeUndefined()
   })

@@ -3,7 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { ChannelBadge } from './ChannelBadge'
 import { DuplicateBadge } from './DuplicateBadge'
 import type { DeclineReason } from '../types'
-import { CLOSED_STATUSES, LEAD_STATUS_OPTIONS, ManageLeadForm, stepBadge, type MessageTarget } from './ManageLeadStatus'
+import { CLOSED_STATUSES, LEAD_STATUS_OPTIONS, ManageLeadForm, type MessageTarget } from './ManageLeadStatus'
 import {
   EMPTY_REPLY_PLAN,
   formatDecidedAt,
@@ -422,7 +422,7 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
         const open = expandedId === item.id
         const companyHref = revealFolderUrl(item.companyFolderPath)
         const titleHref = revealFolderUrl(item.folderPath)
-        const companyText = item.company || ''
+        const companyText = /^company_tbd$/i.test(item.company || '') ? 'Unknown company' : item.company || ''
         const titleText = item.title || ''
         const fallbackName = item.recruiterName || '(unnamed lead)'
         // Clarify rows with a lead record reply from Manage lead; keyless
@@ -452,10 +452,11 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
               item.resolvedVia && route.to === item.resolvedEmail ? ` (found via ${item.resolvedVia})` : ''
             }`
           : `${who} — no email, LinkedIn or phone on file`
-        const nextAction =
+        const nextAction = `Next: ${(
           item.nextAction ||
           item.actionHint ||
-          'YOUR ACTION: See stage chip and use the buttons on the right.'
+          'See the stage chip and use the buttons on the right.'
+        ).replace(/^\s*YOUR ACTION:\s*/i, '')}`
         const ackKey = replyAckKey(item)
         const replyAcknowledged = Boolean(replySentDone[ackKey])
         const replyRecording = Boolean(replyRecordPending[ackKey]) && !replyAcknowledged
@@ -473,21 +474,47 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
             ? item.todayLabel
             : ''
         const phoneHref = telHref(item.recruiterPhone)
+        // CARD-22: every card's first control is its primary action, and the
+        // card's STATE alone picks the label — never whether a draft or lead
+        // record happens to exist yet. Reply/Follow up open the Manage panel
+        // when it holds the draft, else the steps detail; same label either way.
         const panelFirst = replyInPanel || followupInPanel
-        const manageButton = (
-          item.normalizedKey ? (
-            <button
-              type="button"
-              className={panelFirst ? 'btn primary' : 'btn link muted'}
-              onClick={() => toggleLeadPanel(item.id, 'manage')}
-            >
-              {panelFirst && stepBadge(1)}
-              {`${replyInPanel ? 'Open reply' : followupInPanel ? 'Open follow-up' : 'Manage lead'} ${
-                panelKind === 'manage' ? '▲' : '▾'
-              }`}
+        const primaryVerb =
+          item.stage === 'send_resume'
+            ? 'Apply'
+            : followupInPanel
+              ? 'Follow up'
+              : item.stage === 'clarify'
+                ? 'Reply'
+                : null
+        const primaryOpen = panelFirst ? panelKind === 'manage' : open
+        // A package-ready lead's next step IS the posting, so it leads the bar.
+        const applyIsPrimary = !primaryVerb && item.decideBucket === 'readyToApply' && Boolean(item.applyUrl)
+        const primaryButton = primaryVerb ? (
+          <button
+            type="button"
+            className="btn primary"
+            data-primary=""
+            aria-expanded={primaryOpen}
+            onClick={() => (panelFirst ? toggleLeadPanel(item.id, 'manage') : setExpandedId(open ? '' : item.id))}
+          >
+            {`${primaryVerb} ${primaryOpen ? '▲' : '▾'}`}
+          </button>
+        ) : applyIsPrimary ? (
+          <a className="btn primary" data-primary="" href={item.applyUrl} target="_blank" rel="noreferrer">
+            Apply ↗
+          </a>
+        ) : item.stage === 'wait_schedule' && !item.followUpDue ? (
+          <span className="btn disabled" data-primary="">
+            No send — waiting
+          </span>
+        ) : null
+        const manageButton =
+          item.normalizedKey && !panelFirst ? (
+            <button type="button" className="btn link muted" onClick={() => toggleLeadPanel(item.id, 'manage')}>
+              {`Manage lead ${panelKind === 'manage' ? '▲' : '▾'}`}
             </button>
           ) : null
-        )
         return (
           <li
             key={item.id}
@@ -645,25 +672,17 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
                 )}
               </div>
               <div className="priority-actions">
-                {panelFirst && manageButton}
+                {primaryButton}
                 {item.company && item.title ? (
                   <HistoryLink company={item.company} title={item.title} normalizedKey={item.normalizedKey} />
-                ) : null}
-                {((item.stage === 'clarify' && !replyInPanel) || item.stage === 'send_resume') && (
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setExpandedId(open ? '' : item.id)}
-                  >
-                    {open ? 'Hide steps' : 'Show steps'}
-                  </button>
+                ) : (
+                  <span className="btn disabled" title="History appears once this becomes a tracked lead">
+                    History
+                  </span>
                 )}
-                {item.stage === 'wait_schedule' && !item.followUpDue && (
-                  <span className="btn disabled">No send — waiting</span>
-                )}
-                {item.applyUrl && (
+                {item.applyUrl && !applyIsPrimary && (
                   <a className="btn" href={item.applyUrl} target="_blank" rel="noreferrer">
-                    Apply
+                    Job posting ↗
                   </a>
                 )}
                 {reopenUrl(item) && (
@@ -675,7 +694,7 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
                     Reopen
                   </a>
                 )}
-                {!panelFirst && manageButton}
+                {manageButton}
               </div>
               <div className="priority-meta priority-wide">
                 {item.recruiterName && <span>{item.recruiterName}</span>}
