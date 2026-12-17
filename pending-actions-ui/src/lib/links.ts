@@ -17,12 +17,17 @@ const LOCAL_FOLDER_BASE = '~/Desktop/Resumes/2026'
 const SERVER_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
 
 let clientOnServer: boolean | null = null
+let serverListenAddress: string | null = null
 
 /** Ask the Vite server whether this browser runs on the server Mac. Call before first render. */
 export async function detectClientOnServer(): Promise<void> {
   try {
     const res = await fetch('/__client-on-server', { cache: 'no-store' })
-    if (res.ok) clientOnServer = Boolean((await res.json()).onServer)
+    if (res.ok) {
+      const body = await res.json()
+      clientOnServer = Boolean(body.onServer)
+      serverListenAddress = body.lanReachable === false ? String(body.listenAddress || '127.0.0.1') : null
+    }
   } catch {
     // Fall back to the page hostname below.
   }
@@ -31,6 +36,12 @@ export async function detectClientOnServer(): Promise<void> {
 function onServerMac(): boolean {
   if (clientOnServer !== null) return clientOnServer
   return typeof window !== 'undefined' && SERVER_HOSTNAMES.has(window.location.hostname)
+}
+
+/** The loopback address the page server is bound to when other computers
+ * can't reach it (null when reachable or unknown). */
+export function serverLocalOnlyAddress(): string | null {
+  return serverListenAddress
 }
 
 /** True when this browser is on the Mac that holds the résumé folders. */

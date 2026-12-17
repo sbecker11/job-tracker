@@ -5,7 +5,8 @@ import { ConversationsView } from './components/ConversationsView'
 import { DeclineReasonsContext } from './lib/declineReasons'
 import { FindMailSearch } from './components/FindMailSearch'
 import { ScheduleHealthBanner } from './components/ScheduleHealthBanner'
-import { scrollToLeadRow } from './lib/links'
+import { LocalOnlyBanner } from './components/LocalOnlyBanner'
+import { scrollToLeadRow, serverLocalOnlyAddress } from './lib/links'
 import {
   allLeadKeys,
   buildContactPriorityQueue,
@@ -673,6 +674,8 @@ export default function App() {
           <strong>Problem.</strong> {error}
         </div>
       )}
+
+      <LocalOnlyBanner address={serverLocalOnlyAddress()} />
 
       {data?.scheduleHealth?.summary && (
         <ScheduleHealthBanner

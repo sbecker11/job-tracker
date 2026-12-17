@@ -7,6 +7,15 @@ REPO_ROOT="$(cd "${ROOT}/../.." && pwd)"
 UI_DIR="${REPO_ROOT}/pending-actions-ui"
 VITE="${UI_DIR}/node_modules/.bin/vite"
 HOST="${PENDING_ACTIONS_UI_HOST:-127.0.0.1}"
+case "${HOST}" in
+  127.0.0.1|localhost|::1)
+    echo "pending-actions-ui-server: WARNING local-only — listening on ${HOST}, so http://mini1.local:3174/ and other computers cannot connect." >&2
+    echo "pending-actions-ui-server: to allow LAN access: PENDING_ACTIONS_UI_HOST=:: PENDING_ACTIONS_UI_ALLOWED_HOSTS=mini1.local,mini1 tools/pending-actions-ui-server/install.sh" >&2
+    ;;
+  0.0.0.0)
+    echo "pending-actions-ui-server: note — 0.0.0.0 is IPv4-only; mini1.local resolves to IPv6 first. Prefer PENDING_ACTIONS_UI_HOST=::" >&2
+    ;;
+esac
 PORT="${PENDING_ACTIONS_UI_PORT:-3174}"
 API_PORT="${FIND_MAIL_API_PORT:-3175}"
 API_RUN="${ROOT}/run-api.sh"

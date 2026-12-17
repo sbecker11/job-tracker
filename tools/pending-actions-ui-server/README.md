@@ -45,11 +45,11 @@ Plist behavior: `RunAtLoad=true` (login/reboot), `KeepAlive=true` (restart if Vi
 ## Open from another machine on the home network
 
 ```bash
-PENDING_ACTIONS_UI_HOST=0.0.0.0 PENDING_ACTIONS_UI_ALLOWED_HOSTS=mini1.local,mini1 \
+PENDING_ACTIONS_UI_HOST=:: PENDING_ACTIONS_UI_ALLOWED_HOSTS=mini1.local,mini1 \
   ./tools/pending-actions-ui-server/install.sh
 ```
 
-Then browse to `http://mini1.local:3174/` (IP addresses always work). Both values are saved in the plist, and a plain re-run of `install.sh` keeps them; pass `PENDING_ACTIONS_UI_HOST=127.0.0.1` to go back to local-only. The find-mail API stays on `127.0.0.1` (`FIND_MAIL_API_HOST`), but Vite proxies `/api` to it, so anyone on the LAN can use the page's lookups and LinkedIn-paste endpoint — use this on a trusted network only. "View comms" opens files on the machine running the server.
+Then browse to `http://mini1.local:3174/` (IP addresses always work). Use `::`, not `0.0.0.0`: on macOS `::` accepts IPv6 and IPv4, and `mini1.local` resolves to IPv6 first, so an IPv4-only listener fails from Chrome (2026-12-16). If the page is ever local-only, it shows a red banner saying so, `run.sh` logs a WARNING to `logs/launchd.err.log`, and `install.sh` prints one. Both values are saved in the plist, and a plain re-run of `install.sh` keeps them; pass `PENDING_ACTIONS_UI_HOST=127.0.0.1` to go back to local-only. The find-mail API stays on `127.0.0.1` (`FIND_MAIL_API_HOST`), but Vite proxies `/api` to it, so anyone on the LAN can use the page's lookups and LinkedIn-paste endpoint — use this on a trusted network only. "View comms" opens files on the machine running the server.
 
 After an `nvm` Node upgrade, re-run `install.sh` so the plist picks up the new `node` path.
 

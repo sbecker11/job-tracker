@@ -128,6 +128,15 @@ echo "UI:        http://127.0.0.1:3174/"
 if [[ "${UI_HOST}" != "127.0.0.1" ]]; then
   echo "LAN:       listening on ${UI_HOST}:3174 (allowed hosts: ${UI_ALLOWED_HOSTS:-IP addresses only})"
   echo "           e.g. http://$(scutil --get LocalHostName 2>/dev/null || hostname -s).local:3174/"
+  if [[ "${UI_HOST}" == "0.0.0.0" ]]; then
+    echo "NOTE:      0.0.0.0 is IPv4-only and mini1.local resolves to IPv6 first; prefer PENDING_ACTIONS_UI_HOST=::"
+  fi
+else
+  echo ""
+  echo "WARNING:   LOCAL-ONLY. The page listens on 127.0.0.1, so http://mini1.local:3174/"
+  echo "           and other computers (HomeOffice) cannot open it. To allow LAN access:"
+  echo "           PENDING_ACTIONS_UI_HOST=:: PENDING_ACTIONS_UI_ALLOWED_HOSTS=mini1.local,mini1 tools/pending-actions-ui-server/install.sh"
+  echo ""
 fi
 echo "Find-mail: http://127.0.0.1:3175/api/find-mail?q="
 echo "Logs:      ${LOG_DIR}/launchd.{out,err}.log"

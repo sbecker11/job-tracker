@@ -23,9 +23,18 @@ function clientOnServer(): Plugin {
     configureServer(server) {
       server.middlewares.use('/__client-on-server', (req, res) => {
         const remote = (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '')
+        const bound = server.httpServer?.address()
+        const listenAddress = bound && typeof bound === 'object' ? bound.address : ''
         res.setHeader('Content-Type', 'application/json')
         res.setHeader('Cache-Control', 'no-store')
-        res.end(JSON.stringify({ onServer: serverAddresses().has(remote) }))
+        res.end(
+          JSON.stringify({
+            onServer: serverAddresses().has(remote),
+            listenAddress,
+            // false when bound to loopback: mini1.local and other Macs can't connect.
+            lanReachable: !['127.0.0.1', '::1', 'localhost'].includes(listenAddress),
+          }),
+        )
       })
     },
   }
