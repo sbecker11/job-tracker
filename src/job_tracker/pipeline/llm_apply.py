@@ -739,8 +739,10 @@ def render_jd_review(evaluation: EvaluationResult, *, company: str, title: str) 
 
 
 def _add_table(doc: Document, *, headers: tuple[str, ...], rows: list[tuple[str, ...]]) -> None:
+    # No grid (2026-12-18, Shawn's request): Word's default "Normal Table"
+    # style draws no cell borders; the bold header row still marks the columns.
     table = doc.add_table(rows=1, cols=len(headers))
-    table.style = "Table Grid"
+    table.style = "Normal Table"
     for cell, header in zip(table.rows[0].cells, headers):
         cell.text = header
         for p in cell.paragraphs:
