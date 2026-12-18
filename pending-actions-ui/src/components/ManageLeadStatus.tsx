@@ -1,4 +1,5 @@
 import { useContext, useState } from 'react'
+import type { FollowupOption } from '../types'
 import { DeclineReasonsContext } from '../lib/declineReasons'
 import { printLeadCard } from '../lib/printLeadCard'
 import { addressName, GREETING_LINE_RE, greetingLineFor } from '../lib/greeting'
@@ -168,6 +169,7 @@ export function ManageLeadForm({
   onCancel,
   message,
   followupDraft,
+  followupOptions,
   reply,
   decline,
   initialStatus,
@@ -188,6 +190,8 @@ export function ManageLeadForm({
   normalizedKey: string
   message?: MessageTarget
   followupDraft?: string
+  /** Other "Follow up — …" drafts (request full JD, clarify terms, send résumé). */
+  followupOptions?: FollowupOption[]
   reply?: ReplyTarget
   decline?: DeclineTarget
   /** Preselected status (e.g. Follow up on a card whose follow-up is due). */
@@ -213,11 +217,21 @@ export function ManageLeadForm({
       : message
   const chosenWrote = !chosen || chosen.messages.length > 0
   const canReply = Boolean(reply?.draft && target && chosenWrote)
+  // "Follow up — …" choices (2026-12-18): request full JD first, then the
+  // status check-in (value 'following_up', as before), then the rest. Each
+  // other kind is the value 'following_up:<kind>'.
+  const followups: FollowupOption[] = [
+    ...(followupOptions || []).filter((o) => o.kind === 'request_jd' && o.text.trim()),
+    ...(followupDraft ? [{ kind: 'check_in', label: 'check in on status', text: followupDraft }] : []),
+    ...(followupOptions || []).filter((o) => o.kind !== 'request_jd' && o.text.trim()),
+  ]
+  const followupValue = (kind: string) => (kind === 'check_in' ? 'following_up' : `following_up:${kind}`)
+  const followupFor = (value: string) => followups.find((o) => followupValue(o.kind) === value)
   const startStatus = initialStatus || (canReply ? REPLY_STATUS : '')
   const [status, setStatus] = useState(startStatus)
   const [reasonCode, setReasonCode] = useState(reasons[0]?.code || 'other')
   const [customReason, setCustomReason] = useState('')
-  const [followupText, setFollowupText] = useState(followupDraft || '')
+  const [followupText, setFollowupText] = useState(followupFor(startStatus)?.text ?? followupDraft ?? '')
   const [replyText, setReplyText] = useState(reply?.draft || '')
   const [letterEdit, setLetterEdit] = useState<string | null>(null)
   const [sent, setSent] = useState('')
@@ -225,8 +239,9 @@ export function ManageLeadForm({
 
   const canDecline = Boolean(decline && target && reasons.length)
   const declining = canDecline && status === DECLINE_STATUS
-  const canFollowUp = Boolean(followupDraft && target)
-  const followingUp = canFollowUp && status === 'following_up'
+  const canFollowUp = Boolean(followups.length && target)
+  const followup = canFollowUp ? followupFor(status) : undefined
+  const followingUp = Boolean(followup)
   const replying = canReply && status === REPLY_STATUS
 
   const greetName = chosen && !chosen.primary ? firstNameOf(chosen.name) : ''
@@ -250,7 +265,7 @@ export function ManageLeadForm({
     setStatus(startStatus)
     setReasonCode(reasons[0]?.code || 'other')
     setCustomReason('')
-    setFollowupText(followupDraft || '')
+    setFollowupText(followupFor(startStatus)?.text ?? followupDraft ?? '')
     setReplyText(reply?.draft || '')
     setLetterEdit(null)
     clearSend()
@@ -286,7 +301,12 @@ export function ManageLeadForm({
       : replying
         ? leadStatusUrl(normalizedKey, currentStatus || 'new', '', { channel, message: text })
         : followingUp
-          ? leadStatusUrl(normalizedKey, 'following_up', '', { channel, message: text })
+          ? leadStatusUrl(
+              normalizedKey,
+              'following_up',
+              followup && followup.kind !== 'check_in' ? `Follow-up: ${followup.label}` : '',
+              { channel, message: text },
+            )
           : ''
   const qualityCtx = {
     theirMessage: (chosen ? chosen.messages[0]?.body : reply?.original) || '',
@@ -313,7 +333,11 @@ export function ManageLeadForm({
     setReplyText((t) => swap(t))
     setFollowupText((t) => swap(t))
     setLetterEdit((t) => (t == null ? t : swap(t)))
-    if (next && !next.messages.length && status === REPLY_STATUS) setStatus(canFollowUp ? 'following_up' : '')
+    if (next && !next.messages.length && status === REPLY_STATUS) {
+      const first = followups[0]
+      setStatus(canFollowUp && first ? followupValue(first.kind) : '')
+      if (canFollowUp && first) setFollowupText(swap(first.text))
+    }
   }
 
   return (
@@ -366,6 +390,8 @@ export function ManageLeadForm({
             <select
               value={status}
               onChange={(e) => {
+                const next = followupFor(e.target.value)
+                if (next) setFollowupText(regreet(next.text))
                 setStatus(e.target.value)
                 clearSend()
               }}
@@ -383,7 +409,12 @@ export function ManageLeadForm({
                       {reply?.firstMessage ? 'Write first — with message' : 'Reply — with message'}
                     </option>
                   )}
-                  {canFollowUp && <option value="following_up">Follow up — with message</option>}
+                  {canFollowUp &&
+                    followups.map((o) => (
+                      <option key={o.kind} value={followupValue(o.kind)}>
+                        Follow up — {o.label}
+                      </option>
+                    ))}
                   {canDecline && <option value={DECLINE_STATUS}>Decline — with message</option>}
                 </optgroup>
               )}

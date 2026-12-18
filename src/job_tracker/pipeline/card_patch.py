@@ -33,6 +33,7 @@ from job_tracker.pipeline.pending_workflow import (
     build_wait_item,
     direct_outreach_keys,
     draft_wait_followup_message,
+    followup_options,
     lower_priority_check,
 )
 from job_tracker.pipeline.store import DEFAULT_DB_PATH, list_job_conversations
@@ -97,6 +98,7 @@ def _finish(item: dict, conn) -> dict:
         title=item.get("title") or "",
         waiting_days=int(item.get("waitingDays") or 0),
     )
+    item["followupOptions"] = followup_options(conn, item)
     item["replyPlan"] = reply_plan(item)
     _attach_senders(item, conn, reply_plan)
     if item.get("stage") == "wait_schedule":

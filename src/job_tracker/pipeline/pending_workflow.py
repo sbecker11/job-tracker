@@ -780,6 +780,94 @@ def _jd_request_fields(conn, key: str) -> dict:
     }
 
 
+# What a JD must state before Shawn can decide (2026-12-18). A JD missing any
+# of these gets a "Follow up — clarify terms" draft asking only for those.
+_TERM_CHECKS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
+    ("rate", "the W2 hourly rate range", re.compile(r"\$\s?\d|\b\d{2,3}\s?k\b|per hour|/\s?h(?:ou)?r\b|salary", re.I)),
+    (
+        "length",
+        "the contract length, and whether it could extend",
+        re.compile(
+            r"\b\d+\s*\+?\s*(?:months?|mos?|weeks?|years?|yrs?)\b|contract[- ]to[- ]hire|full[- ]time|permanent|\bFTE\b",
+            re.I,
+        ),
+    ),
+    ("location", "whether it's remote, hybrid or onsite", re.compile(r"\b(?:remote|on-?site|hybrid|in[- ]office)\b", re.I)),
+    ("start", "the expected start date", re.compile(r"\bstart(?:s|ing)?\b|\basap\b|\bimmediate", re.I)),
+)
+_MIN_JD_CHARS = 400  # shorter "JD" text is a snippet, not a job description
+
+
+def missing_terms(jd_text: str) -> list[str]:
+    """Plain-language names of the terms a JD leaves out."""
+    return [ask for _key, ask, rx in _TERM_CHECKS if not rx.search(jd_text or "")]
+
+
+def draft_terms_request(*, missing: list[str], recruiter_name: str = "", company: str = "", title: str = "") -> str:
+    """Ask only for the terms the JD leaves out (Follow up — clarify terms)."""
+    from job_tracker.pipeline.decline import clean_role_fields
+    from job_tracker.pipeline.qualifying_reply import greeting_line
+
+    company, title = clean_role_fields(company, title)
+    role = f" on the {title} role" if title else " on the role"
+    role += f" at {company}" if company else ""
+    if len(missing) == 1:
+        asks = missing[0]
+    else:
+        asks = ", ".join(missing[:-1]) + f" and {missing[-1]}"
+    return (
+        f"{greeting_line(recruiter_name)}\n\n"
+        f"Thanks for the details{role}. Before we go further, could you confirm {asks}?\n\n"
+        f"{SIGNATURE}"
+    )
+
+
+def followup_options(conn, item: dict) -> list[dict]:
+    """Extra "Follow up — …" drafts for a card's Manage panel (2026-12-18).
+
+    The status check-in stays in `followupDraft`; these are the ones the lead
+    qualifies for: request the full JD (none yet, or only a snippet), clarify
+    terms (a JD that leaves out rate, length, location or start), and send
+    résumé (the package is ready). Each is {kind, label, text}.
+    """
+    key = item.get("normalizedKey") or ""
+    if not key:
+        return []
+    row = conn.execute("SELECT jd_resolved, jd_text FROM job_leads WHERE normalized_key = ?", (key,)).fetchone()
+    name = item.get("recruiterName") or ""
+    company = item.get("company") or ""
+    title = item.get("title") or ""
+    jd = ((row["jd_text"] if row else "") or "").strip()
+    out: list[dict] = []
+    if not row or not row["jd_resolved"] or len(jd) < _MIN_JD_CHARS:
+        out.append(
+            {
+                "kind": "request_jd",
+                "label": "request full JD",
+                "text": draft_jd_request(recruiter_name=name, company=company, title=title),
+            }
+        )
+    else:
+        missing = missing_terms(jd)
+        if missing:
+            out.append(
+                {
+                    "kind": "clarify_terms",
+                    "label": "clarify terms",
+                    "text": draft_terms_request(missing=missing, recruiter_name=name, company=company, title=title),
+                }
+            )
+    if item.get("packageReady"):
+        out.append(
+            {
+                "kind": "send_resume",
+                "label": "send résumé",
+                "text": draft_resume_send_message(recruiter_name=name, company=company, title=title),
+            }
+        )
+    return out
+
+
 def _next_action_wait(*, waiting_days: int = 0, threshold: int = 7, recruiter_name: str = "") -> str:
     if waiting_days >= threshold:
         who = recruiter_name.strip() or "the recruiter"
@@ -2755,6 +2843,7 @@ def build_workflow_payload(
                 title=item.get("title") or "",
                 waiting_days=int(item.get("waitingDays") or 0),
             )
+            item["followupOptions"] = followup_options(conn, item)
     from job_tracker.pipeline.reply_plan import reply_plan
 
     for item in status_items:

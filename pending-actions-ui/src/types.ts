@@ -44,6 +44,8 @@ export interface TodayFields {
   declineGreeting?: string
   /** Check-in draft shown when Manage Lead's status is set to Following up. */
   followupDraft?: string
+  /** Other "Follow up — …" drafts the lead qualifies for (pending_workflow.followup_options). */
+  followupOptions?: FollowupOption[]
   /** Send-route inputs (pending_workflow._send_route_fields). */
   hasRecruiter?: boolean
   companyEmail?: string
@@ -296,3 +298,10 @@ export const STAGE_ORDER: PipelineStageId[] = [
   'wait_schedule',
   'decide_apply',
 ]
+
+/** One "Follow up — <label>" choice in Manage Lead, with its draft (2026-12-18). */
+export interface FollowupOption {
+  kind: 'request_jd' | 'clarify_terms' | 'send_resume' | string
+  label: string
+  text: string
+}

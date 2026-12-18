@@ -732,10 +732,11 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
                     normalizedKey={item.normalizedKey}
                     currentStatus={item.status}
                     initialStatus={
-                      (item.stage === 'wait_schedule' && item.followUpDue) ||
-                      (item.stage === 'send_resume' && item.draftReply)
-                        ? 'following_up'
-                        : undefined
+                      item.stage === 'send_resume' && item.draftReply
+                        ? 'following_up:send_resume'
+                        : item.stage === 'wait_schedule' && item.followUpDue
+                          ? 'following_up'
+                          : undefined
                     }
                     onApplied={(status) => onLeadActioned?.(item.id, CLOSING_STATUSES.has(status || ''))}
                     onCancel={() => setLeadPanel(null)}
@@ -744,7 +745,16 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
                     packageSentHref={packageSentHref(item)}
                     onPackageSent={() => onLeadActioned?.(item.id, item.stage === 'send_resume')}
                     packageFolder={item.packageReady ? item.folderPath : undefined}
-                    followupDraft={item.stage === 'send_resume' && item.draftReply ? item.draftReply : item.followupDraft}
+                    followupDraft={item.followupDraft}
+                    followupOptions={[
+                      ...(item.followupOptions || []),
+                      // A Send résumé card's own note, when the pipeline sent no send_resume option.
+                      ...(item.stage === 'send_resume' &&
+                      item.draftReply &&
+                      !(item.followupOptions || []).some((o) => o.kind === 'send_resume')
+                        ? [{ kind: 'send_resume', label: 'send résumé', text: item.draftReply }]
+                        : []),
+                    ]}
                     reply={
                       replyInPanel
                         ? {

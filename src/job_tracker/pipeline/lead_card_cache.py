@@ -35,6 +35,7 @@ from job_tracker.pipeline.pending_workflow import (
     _unanswered_inbound,
     clean_message_body_for_display,
     draft_recruiter_followup_ack,
+    followup_options,
     draft_wait_followup_message,
     is_low_match,
 )
@@ -227,6 +228,7 @@ def build_one_lead_card(conn, job_key: str, *, now: datetime | None = None) -> d
         title=item.get("title") or "",
         waiting_days=int(item.get("waitingDays") or 0),
     )
+    item["followupOptions"] = followup_options(conn, item)
     item["replyPlan"] = reply_plan(item)
     _attach_senders(item, conn, reply_plan)
     next_action = _next_action_clarify(

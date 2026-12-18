@@ -1109,7 +1109,7 @@ describe('ContactPriorityQueue Manage lead', () => {
     )
     await click(manage(rows(host)[0]))
     const form = panel(rows(host)[0])!
-    expect(form.querySelector<HTMLSelectElement>('.manage-lead-action select')!.value).toBe('following_up')
+    expect(form.querySelector<HTMLSelectElement>('.manage-lead-action select')!.value).toBe('following_up:send_resume')
     expect(replyBox(form)!.value).toBe(DRAFT_SAM)
     expect(findButton(form, 'Show résumé & cover letter')).toBeDefined()
 

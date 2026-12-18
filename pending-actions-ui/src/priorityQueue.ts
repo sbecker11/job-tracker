@@ -1,6 +1,7 @@
 import type { LeadSender } from './components/ManageLeadStatus'
 import { leadAnchorId, type ReplyPlan } from './lib/links'
 import type {
+  FollowupOption,
   ArchivedLead,
   Channel,
   ClarifyItem,
@@ -128,6 +129,7 @@ export interface ContactPriorityItem {
   reopened?: boolean
   declineGreeting?: string
   followupDraft?: string
+  followupOptions?: FollowupOption[]
   hasRecruiter?: boolean
   companyEmail?: string
   companyContactName?: string
@@ -329,6 +331,7 @@ function todayFields(
   | 'detectedAt'
   | 'declineGreeting'
   | 'followupDraft'
+  | 'followupOptions'
   | 'hasRecruiter'
   | 'companyEmail'
   | 'companyContactName'
@@ -352,6 +355,7 @@ function todayFields(
     detectedAt: src.detectedAt,
     declineGreeting: src.declineGreeting,
     followupDraft: src.followupDraft,
+    followupOptions: src.followupOptions,
     hasRecruiter: src.hasRecruiter,
     companyEmail: src.companyEmail,
     companyContactName: src.companyContactName,

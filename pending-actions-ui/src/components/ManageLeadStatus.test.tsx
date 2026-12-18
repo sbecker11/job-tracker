@@ -304,6 +304,29 @@ describe('Manage Lead form: reply', () => {
 })
 
 describe('Manage Lead form: follow up', () => {
+  it('lists each follow-up kind with its own draft, request JD first, and logs which one was sent', async () => {
+    const host = await form({
+      message: target(),
+      followupDraft: FOLLOWUP,
+      followupOptions: [
+        { kind: 'clarify_terms', label: 'clarify terms', text: 'Hi Pat,\n\nCould you confirm the rate?' },
+        { kind: 'request_jd', label: 'request full JD', text: 'Hi Pat,\n\nCould you send the full job description?' },
+      ],
+    })
+    const labels = [...actionSelect(host).querySelectorAll('optgroup[label="Send a message"] option')].map((o) => o.textContent)
+    expect(labels).toEqual([
+      'Follow up — request full JD',
+      'Follow up — check in on status',
+      'Follow up — clarify terms',
+    ])
+    await choose(actionSelect(host), 'following_up:request_jd')
+    expect(host.querySelector<HTMLTextAreaElement>('textarea.followup-edit')!.value).toBe(
+      'Hi Pat,\n\nCould you send the full job description?',
+    )
+    await choose(actionSelect(host), 'following_up:clarify_terms')
+    expect(host.querySelector<HTMLTextAreaElement>('textarea.followup-edit')!.value).toBe('Hi Pat,\n\nCould you confirm the rate?')
+  })
+
   it('starts on Follow up when the card says one is due, and logs it as following_up', async () => {
     const posted = stubLoggedSend()
     const onApplied = vi.fn()
@@ -316,7 +339,7 @@ describe('Manage Lead form: follow up', () => {
     })
     expect(actionSelect(host).value).toBe('following_up')
     const followOptions = [...actionSelect(host).querySelectorAll('option[value="following_up"]')]
-    expect(followOptions.map((o) => o.textContent)).toEqual(['Follow up — with message'])
+    expect(followOptions.map((o) => o.textContent)).toEqual(['Follow up — check in on status'])
     expect(host.querySelector('.followup-preview label span')?.textContent).toContain('Your follow-up message')
     expect(draft(host)!.value).toBe(FOLLOWUP)
     await click(button(host, 'Message sent?'))
