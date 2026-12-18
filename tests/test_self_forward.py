@@ -493,3 +493,57 @@ def test_picked_listing_text_reads_hourly_pay():
 @pytest.mark.parametrize("body", ["", "FYI", _nested_pitch()])
 def test_no_listing_means_no_picked_text(body):
     assert picked_listing_text(_forward(body, subject="Fwd: Senior Data Engineer - remote W2")) is None
+
+
+ALKU = _quoted(
+    [
+        "Begin forwarded message:",
+        "",
+        "From: Molly Tyle <mtyle@alku.com>",
+        "Subject: Software Development Contract Opportunity",
+        "Date: December 17, 2026 at 3:41:02 PM MST",
+        "To: scbboston@gmail.com",
+        "",
+        "Hi Shawn,",
+        "",
+        "I'm reaching out because a new project has just come across my desk, and your background caught "
+        "my eye at first glance. A client of mine is looking for a Software Developer to support them for an "
+        "onsite contract in Pleasont Grove, UT. If you're interested in learning more and seeing if you could "
+        "be the candidate their looking for, feel free to book a time with me directly using the link here! "
+        "<http://calendly.com/mtyle-alku/30min>",
+        "",
+        "Best Regards,",
+        "Molly Tyle | Semiconductor Recruiter",
+        "ALKU",
+    ]
+)
+
+
+def test_recruiter_email_with_a_booking_link_is_not_a_job_listing():
+    # 2026-12-18: the Calendly link made her opening sentence the title and
+    # "Best Regards," the company. It's a recruiter's own email, not an alert.
+    message = _forward(ALKU, subject="Fwd: Software Development Contract Opportunity")
+    assert picked_listing_text(message) is None
+    role = pick_posting(message)
+    assert (role.company, role.title) == ("ALKU", "Software Developer")
+    assert role.apply_url == ""  # the Calendly link is not a posting
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Senior Data Engineer <https://www.calendly.com/someone/15min>",
+        "Data Engineer — let's talk <https://meetings.hubspot.com/someone>",
+    ],
+)
+def test_booking_links_never_make_a_listing(line):
+    body = _quoted(["Begin forwarded message:", "", "From: R <r@agency.com>", "Subject: Hi", "", line, "Agency Inc"])
+    assert picked_listing_text(_forward(body)) is None
+
+
+def test_a_sign_off_is_never_a_listings_company():
+    body = _quoted(
+        ["Begin forwarded message:", "", "From: R <r@agency.com>", "Subject: Hi", "",
+         "Data Engineer <https://jobs.example.com/1>", "Thanks,", "Remote"]
+    )
+    assert picked_listing_text(_forward(body)) is None

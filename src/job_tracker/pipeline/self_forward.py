@@ -74,6 +74,20 @@ _ROLE_WORD = re.compile(
 _CTA = re.compile(r"^(?:view (?:role|job|details)|apply(?: now)?|see job|1-click apply)$", re.I)
 _FLAG_LINE = re.compile(r"^(?:★.*|best match|new|top match|easily apply|just posted|\d+ days? ago|be seen first)$", re.I)
 _FIELD_SPLIT = re.compile(r"\s+[•·]\s+")
+# A recruiter's own email can end a sentence that names a role with a link
+# that isn't a posting (2026-12-18, ALKU: "…Software Developer… book a time
+# with me directly using the link here! <calendly>" then "Best Regards,").
+# None of these may become a listing.
+_NOT_A_POSTING_HOST = re.compile(
+    r"(?:^|\.)(?:calendly\.com|cal\.com|savvycal\.com|meetings\.hubspot\.com|zoom\.us|"
+    r"teams\.microsoft\.com|meet\.google\.com|outlook\.office\.com|doodle\.com)$",
+    re.I,
+)
+_SIGN_OFF = re.compile(
+    r"^(?:(?:best|kind|warm|warmest|many)\s+)?(?:regards|thanks|thank you|sincerely|cheers|best)\b[\s,.!]*$",
+    re.I,
+)
+_MAX_TITLE_WORDS = 14  # longer than any real job title: it's a sentence
 _SUBJECT_TAIL = re.compile(r"[.!]?\s+\d+\s+more\b.*$", re.I)
 
 
@@ -250,7 +264,11 @@ def _listings(lines: list[str]) -> list[_Listing]:
             continue
         label = line[: m.start()].strip()
         url = m.group(1)
+        if _NOT_A_POSTING_HOST.search(urlparse(url).netloc):
+            continue
         if label and _ROLE_WORD.search(label) and not _CTA.match(label):
+            if len(label.split()) > _MAX_TITLE_WORDS:
+                continue
             # "Title <url>" then "Company" or "Company • Location • …".
             after = [s for _, s in _next_text(lines, i + 1) if not _URL_IN_LINE.search(s)]
             if not after:
@@ -259,6 +277,8 @@ def _listings(lines: list[str]) -> list[_Listing]:
             company = parts[0].strip()
             location = parts[1].strip() if len(parts) > 1 else (after[1] if len(after) > 1 else "")
             if _ROLE_WORD.search(company) and len(parts) == 1:
+                continue
+            if _SIGN_OFF.match(company):
                 continue
             found.append(_Listing(label, company, location, url, len(found), [label, *after[:4]]))
         elif label and _CTA.match(label):
@@ -339,12 +359,19 @@ def pick_posting(message: EmailMessage) -> ExtractedRole:
     if not listings:
         # A recruiter's own email rather than a job alert: their
         # "Position:" line or subject names the role.
-        role = extract_role_heuristic("\n".join(block.lines), subject=block.subject)
+        role = extract_role_heuristic("\n".join(block.lines), subject=block.subject) or _recruiter_email_role(block)
         if role is None:
             raise SelfForwardError(f"no job listing found in the forward from {block.sender}")
         text = "\n".join(block.lines)
-        bracketed, bare = _URL_IN_LINE.search(text), _BARE_URL.search(text)
-        url = bracketed.group(1) if bracketed else (bare.group(0) if bare else "")
+        # First link that could be a posting: never a booking/meeting link.
+        url = next(
+            (
+                u
+                for u in [*(m.group(1) for m in _URL_IN_LINE.finditer(text)), *(m.group(0) for m in _BARE_URL.finditer(text))]
+                if not _NOT_A_POSTING_HOST.search(urlparse(u).netloc)
+            ),
+            "",
+        )
         return ExtractedRole(
             company=role.company,
             title=role.title,
@@ -364,6 +391,36 @@ def pick_posting(message: EmailMessage) -> ExtractedRole:
         source=SOURCE,
         confidence=0.9 if named else 0.7,
         snippet="\n".join(snippet_lines),
+    )
+
+
+_ROLE_IN_SENTENCE = re.compile(
+    r"\b(?:for|hiring|seeking|needs?)\s+(?:an?\s+)?((?:[A-Z][\w/+.#-]*\s+){0,4}"
+    r"(?:Engineer|Developer|Architect|Analyst|Designer|Scientist|Programmer|Administrator|Consultant|Lead|Manager))\b"
+)
+
+
+def _recruiter_email_role(block: ForwardedBlock) -> ExtractedRole | None:
+    """Last resort for a recruiter's own email that has no Position: line or
+    company signature (2026-12-18, ALKU): the role her sentence names ("looking
+    for a Software Developer"), else the subject; the company from her corporate
+    address (alku.com -> ALKU). Returns None unless the email names a role."""
+    domain = _domain(block.address)
+    if not domain or domain in _SHARED_MAIL_DOMAINS:
+        return None
+    m = _ROLE_IN_SENTENCE.search(" ".join(block.lines))
+    if m is None:
+        return None
+    title = m.group(1).strip()
+    root = domain.split(".")[0]
+    company = root.upper() if len(root) <= 6 else root.title()
+    return ExtractedRole(
+        company=company,
+        title=title,
+        apply_url="",
+        source=SOURCE,
+        confidence=0.4,
+        snippet="\n".join([f"Forwarded by Shawn from {block.sender}", f"Subject: {block.subject}", *block.lines[:12]]),
     )
 
 
