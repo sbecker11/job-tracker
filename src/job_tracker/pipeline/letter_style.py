@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from docx import Document
 from docx.enum.text import WD_LINE_SPACING
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
 BODY_FONT = "Arial"
@@ -51,6 +53,27 @@ PAGE_MARGIN_HEADER = Inches(0.5)
 PAGE_MARGIN_FOOTER = Inches(0.5)
 
 
+def hide_drawing_grid(doc: Document) -> None:
+    """Open the document without Word's page-wide drawing grid (View → Gridlines).
+
+    python-docx's default template leaves out the two settings that say how
+    often to draw gridlines, so Word draws one at every grid unit and the page
+    looks like graph paper (2026-12-18). A value of 0 draws none in either
+    direction. Schema order puts both just before characterSpacingControl.
+    Table borders are unaffected."""
+    settings = doc.settings.element
+    anchor = settings.find(qn("w:characterSpacingControl"))
+    for tag in ("w:displayHorizontalDrawingGridEvery", "w:displayVerticalDrawingGridEvery"):
+        el = settings.find(qn(tag))
+        if el is None:
+            el = OxmlElement(tag)
+            if anchor is not None:
+                anchor.addprevious(el)
+            else:
+                settings.append(el)
+        el.set(qn("w:val"), "0")
+
+
 def apply_template_styles(doc: Document) -> None:
     """Apply the canonical Shawn_Becker_Template.dotx look to a freshly
     created python-docx `Document()`: body font/spacing on `Normal`, the
@@ -79,6 +102,7 @@ def apply_template_styles(doc: Document) -> None:
     section.right_margin = PAGE_MARGIN_RIGHT
     section.header_distance = PAGE_MARGIN_HEADER
     section.footer_distance = PAGE_MARGIN_FOOTER
+    hide_drawing_grid(doc)
 
 
 def add_muted_contact_line(doc: Document, segments: list[str]) -> None:

@@ -35,6 +35,7 @@ from docx import Document
 from job_tracker.pipeline.letter_style import (
     add_muted_contact_line,
     apply_template_styles,
+    hide_drawing_grid,
     looks_like_signature_line,
 )
 from job_tracker.pipeline.llm_call_log import log_call
@@ -739,10 +740,8 @@ def render_jd_review(evaluation: EvaluationResult, *, company: str, title: str) 
 
 
 def _add_table(doc: Document, *, headers: tuple[str, ...], rows: list[tuple[str, ...]]) -> None:
-    # No grid (2026-12-18, Shawn's request): Word's default "Normal Table"
-    # style draws no cell borders; the bold header row still marks the columns.
     table = doc.add_table(rows=1, cols=len(headers))
-    table.style = "Normal Table"
+    table.style = "Table Grid"
     for cell, header in zip(table.rows[0].cells, headers):
         cell.text = header
         for p in cell.paragraphs:
@@ -772,6 +771,7 @@ def render_no_llm_review_docx(
     that clear `should_run_llm_review(score)` go on to a second,
     LLM-backed `full-LLM-review.docx` (see `render_jd_review_docx`)."""
     doc = Document()
+    hide_drawing_grid(doc)
     doc.add_heading(f"{title} @ {company}", level=1)
     p = doc.add_paragraph()
     p.add_run("Rule-based review — no LLM call made.").italic = True
@@ -840,6 +840,7 @@ def render_jd_review_docx(
     `render_no_llm_review_docx` for the free/deterministic first tier that
     gates whether this one ever runs (`scoring.scorer.should_run_llm_review`)."""
     doc = Document()
+    hide_drawing_grid(doc)
     doc.add_heading(f"{title} @ {company}", level=1)
 
     if evaluation.job_summary:
@@ -1327,6 +1328,7 @@ def render_job_description(
     the posting, kept in the same folder so it's always sitting right next
     to this docx."""
     doc = Document()
+    hide_drawing_grid(doc)
     doc.add_heading(f"{title} @ {company}", level=1)
     p = doc.add_paragraph()
     p.add_run("Apply URL: ").bold = True
