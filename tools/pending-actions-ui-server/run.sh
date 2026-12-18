@@ -71,7 +71,14 @@ free_port "${PORT}"
 # Do not kill :3175 here — a sibling KeepAlive agent owns the find-mail API.
 # If that agent is not loaded (manual vite), start a fallback listener.
 mkdir -p "${REPO_ROOT}/pending-actions-ui/logs"
-if command -v lsof >/dev/null 2>&1; then
+# Only when the find-mail-api launchd agent is NOT installed: if it is, it owns
+# :3175, and a fallback started here while both agents restart (e.g. during
+# install.sh) steals the port and leaves the agent crash-looping on "Address
+# already in use" (2026-12-16 → 18: a hung fallback took History down).
+API_LABEL="com.sbecker11.job-tracker.find-mail-api"
+if launchctl print "gui/$(id -u)/${API_LABEL}" >/dev/null 2>&1; then
+  echo "pending-actions-ui-server: find-mail API is managed by launchd (${API_LABEL}); no fallback" >&2
+elif command -v lsof >/dev/null 2>&1; then
   if ! lsof -tiTCP:"${API_PORT}" -sTCP:LISTEN >/dev/null 2>&1; then
     if [[ -x "${API_RUN}" ]]; then
       nohup "${API_RUN}" >>"${REPO_ROOT}/pending-actions-ui/logs/find-mail-api.log" 2>&1 &

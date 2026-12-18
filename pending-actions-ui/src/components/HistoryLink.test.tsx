@@ -6,7 +6,8 @@ import { cleanup, click, flush, jsonResponse, mount } from '../testing/dom'
 const HREF = '/api/view-comms?company=Acme%20%26%20Sons&title=Data%20Engineer'
 const API_HREF = `http://127.0.0.1:3175${HREF}`
 const HELP =
-  ' History is opened by the local API on 127.0.0.1:3175 (re-run tools/pending-actions-ui-server/install.sh).'
+  ' History is opened by the local API on 127.0.0.1:3175 — restart it with: ' +
+  'launchctl kickstart -k gui/$(id -u)/com.sbecker11.job-tracker.find-mail-api'
 
 /** Fake fetch answering each call from `answers`, in order; a function answer is called. */
 function stubFetch(...answers: (Response | (() => Promise<Response>))[]) {
@@ -151,7 +152,14 @@ describe('HistoryLink', () => {
     )
     const { host } = await mount(<HistoryLink company="Acme & Sons" title="Data Engineer" />)
     await click(link(host))
-    expect(errorText(host)).toBe(`Connection refused.${HELP}`)
+    expect(errorText(host)).toBe(`Failed to fetch.${HELP}`)
+  })
+
+  it('says the API is not running when the page proxy answers 502 and the direct try cannot connect', async () => {
+    stubFetch(jsonResponse({}, false, 502), () => Promise.reject(new TypeError('Failed to fetch')))
+    const { host } = await mount(<HistoryLink company="Acme & Sons" title="Data Engineer" />)
+    await click(link(host))
+    expect(errorText(host)).toBe(`The find-mail API (port 3175) is not running.${HELP}`)
   })
 
   it('shows a failure that is not an Error object as text', async () => {
@@ -161,7 +169,7 @@ describe('HistoryLink', () => {
     )
     const { host } = await mount(<HistoryLink company="Acme & Sons" title="Data Engineer" />)
     await click(link(host))
-    expect(errorText(host)).toBe(`still offline.${HELP}`)
+    expect(errorText(host)).toBe(`offline.${HELP}`)
   })
 
   it('clears the earlier error when the next click works', async () => {

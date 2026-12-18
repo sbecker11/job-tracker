@@ -20,6 +20,7 @@ creative freedom the model doesn't need for that text anyway.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -1086,8 +1087,23 @@ def generate_followup_message(
     return FollowupMessageResult(kind=kind, text=text.strip(), warnings=_check_house_rules_text(text), metrics=metrics)
 
 
+# macOS rejects a path component over 255 bytes ("File name too long"). A
+# title that is really a sentence (2026-12-18, ALKU) made the lead's folder,
+# and so its History export, fail. Longer names are cut and given a short hash
+# so they stay distinct and come out the same every time; names at or under
+# the cap are unchanged, so no existing folder moves.
+_MAX_NAME_CHARS = 120
+
+
 def _safe_filename(name: str) -> str:
-    return _UNSAFE_FILENAME_CHARS.sub("", name.replace(" ", "_"))
+    safe = _UNSAFE_FILENAME_CHARS.sub("", name.replace(" ", "_"))
+    if len(safe) <= _MAX_NAME_CHARS and len(safe.encode("utf-8")) <= _MAX_NAME_CHARS * 2:
+        return safe
+    digest = hashlib.sha1(safe.encode("utf-8")).hexdigest()[:8]
+    head = safe[: _MAX_NAME_CHARS - 9]
+    while len(head.encode("utf-8")) > _MAX_NAME_CHARS * 2:
+        head = head[:-1]
+    return f"{head.rstrip('_.')}_{digest}"
 
 
 def _legacy_flat_file_belongs(path: Path, *, company: str, title: str) -> bool:

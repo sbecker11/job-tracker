@@ -1,25 +1,36 @@
 import { useState, type MouseEvent } from 'react'
 import { viewCommunicationsUrl } from '../lib/links'
 
+const RESTART_HINT =
+  'History is opened by the local API on 127.0.0.1:3175 — restart it with: ' +
+  'launchctl kickstart -k gui/$(id -u)/com.sbecker11.job-tracker.find-mail-api'
+
 async function fetchViewComms(href: string): Promise<void> {
   const urls = [href, href.startsWith('http') ? href : `http://127.0.0.1:3175${href}`]
-  let lastErr = 'Find-mail API is not running'
+  // Which failure to show (2026-12-18): the API's own message, else an HTTP
+  // status the API answered with, else the FIRST failure. The first try goes
+  // through this page's /api proxy, whose 502 means the API is down; the
+  // 127.0.0.1 fallback only works on the server Mac and otherwise just says
+  // "Failed to fetch", which used to hide the real cause.
+  let apiErr = ''
+  let statusErr = ''
+  let firstErr = ''
   for (const url of urls) {
     try {
       const res = await fetch(url, { cache: 'no-store' })
       const payload = (await res.json().catch(() => ({}))) as { error?: string; ok?: boolean }
       if (!res.ok || payload.ok === false) {
-        lastErr = payload.error || `${res.status} from ${url}`
+        if (payload.error) apiErr ||= payload.error
+        else if (res.status === 502 || res.status === 504) firstErr ||= 'The find-mail API (port 3175) is not running'
+        else statusErr ||= `${res.status} from ${url}`
         continue
       }
       return
     } catch (err) {
-      lastErr = err instanceof Error ? err.message : String(err)
+      firstErr ||= err instanceof Error ? err.message : String(err)
     }
   }
-  throw new Error(
-    `${lastErr}. History is opened by the local API on 127.0.0.1:3175 (re-run tools/pending-actions-ui-server/install.sh).`,
-  )
+  throw new Error(`${apiErr || statusErr || firstErr || 'The find-mail API is not running'}. ${RESTART_HINT}`)
 }
 
 /** Export + open the communications ODT via HTTP so Cursor's browser does not
