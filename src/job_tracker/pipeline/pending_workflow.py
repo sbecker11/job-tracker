@@ -723,6 +723,63 @@ def draft_wait_followup_message(
     )
 
 
+def draft_jd_request(*, recruiter_name: str = "", company: str = "", title: str = "") -> str:
+    """Ask the recruiter for the full job description (JD-unresolved leads, 2026-12-18)."""
+    from job_tracker.pipeline.decline import clean_role_fields
+    from job_tracker.pipeline.qualifying_reply import greeting_line
+
+    company, title = clean_role_fields(company, title)
+    if title and company:
+        role_clause = f" about the {title} role at {company}"
+    elif title:
+        role_clause = f" about the {title} role"
+    elif company:
+        role_clause = f" about the role at {company}"
+    else:
+        role_clause = ""
+    return (
+        f"{greeting_line(recruiter_name)}\n\n"
+        f"Thanks for reaching out{role_clause}. I'm interested. Could you send the full job description? "
+        f"It would help to know the core tech stack and day-to-day work, the contract length and start date, "
+        f"the W2 rate range, and whether it's remote, hybrid or onsite.\n\n"
+        f"Once I've seen it, I'm happy to set up a time to talk.\n\n"
+        f"{SIGNATURE}"
+    )
+
+
+def _jd_request_fields(conn, key: str) -> dict:
+    """Request-JD draft for a JD-unresolved lead with a person to ask.
+
+    Offered only while the newest message on the lead is theirs: once Shawn
+    has logged a reply, the card waits for the JD instead of re-offering the
+    same request. Leads with no human contact (job-board digests) get nothing.
+    """
+    contacts = [
+        c for c in recruiter_contacts(conn, key)
+        if is_person_email(c["email"] or "") or (c["linkedin_url"] or c["linkedin_reply_to"] or "")
+    ]
+    if not contacts:
+        return {}
+    name = contacts[0]["name"] or ""
+    who = name.split()[0] if name.strip() else "the recruiter"
+    convs = [c for c in list_job_conversations(conn, key) if (c["direction"] or "") in ("inbound", "outbound")]
+    if convs and convs[-1]["direction"] == "outbound":
+        waiting = f"YOUR ACTION: None right now — waiting for {who} to send the full JD."
+        return {"recruiterName": name, "nextAction": waiting, "actionHint": waiting}
+    lead = conn.execute("SELECT company, title FROM job_leads WHERE normalized_key = ?", (key,)).fetchone()
+    ask = f"YOUR ACTION: Ask {who} for the full JD — Request JD opens a draft to edit and send."
+    return {
+        "recruiterName": name,
+        "draftReply": draft_jd_request(
+            recruiter_name=name,
+            company=(lead["company"] if lead else "") or "",
+            title=(lead["title"] if lead else "") or "",
+        ),
+        "nextAction": ask,
+        "actionHint": ask,
+    }
+
+
 def _next_action_wait(*, waiting_days: int = 0, threshold: int = 7, recruiter_name: str = "") -> str:
     if waiting_days >= threshold:
         who = recruiter_name.strip() or "the recruiter"
@@ -2436,15 +2493,19 @@ def build_decide_apply_stage(
                 next_action = "YOUR ACTION: Wait for full-LLM-review (or run the pipeline) — no decision yet."
             else:
                 next_action = "YOUR ACTION: Recover the full JD before scoring/deciding."
-            out.append(
-                {
-                    **lead,
-                    "stage": "decide_apply",
-                    "resumeRequested": asked,
-                    "nextAction": next_action,
-                    "actionHint": next_action,
-                }
-            )
+            row = {
+                **lead,
+                "stage": "decide_apply",
+                "resumeRequested": asked,
+                "nextAction": next_action,
+                "actionHint": next_action,
+            }
+            if bucket == "jdUnresolved" and conn is not None and key:
+                extra = _jd_request_fields(conn, key)
+                if extra.get("recruiterName") and lead.get("recruiterName"):
+                    extra.pop("recruiterName")
+                row.update(extra)
+            out.append(row)
         return out
 
     ready, no_link = [], []

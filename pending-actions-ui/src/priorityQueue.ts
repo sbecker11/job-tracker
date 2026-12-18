@@ -461,6 +461,7 @@ function fromDecide(lead: DecideLead, bucket: DecideBucket): ContactPriorityItem
     verdict: lead.verdict,
     matchPct: lead.matchPct,
     decideBucket: bucket,
+    draftReply: lead.draftReply,
     ...todayFields(lead),
   }
 }

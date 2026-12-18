@@ -208,6 +208,8 @@ export interface DecideLead extends TodayFields {
   recruiterName?: string
   recruiterEmail?: string
   recruiterPhone?: string
+  /** Request-JD draft on a JD-unresolved lead with a recruiter to ask (2026-12-18). */
+  draftReply?: string
   /** job_leads.status (typically new / package_generated in this funnel). */
   status?: string
 }

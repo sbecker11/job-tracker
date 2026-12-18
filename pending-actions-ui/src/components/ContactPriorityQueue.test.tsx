@@ -842,6 +842,32 @@ describe('ContactPriorityQueue consistent primary action (CARD-22)', () => {
   })
 })
 
+describe('ContactPriorityQueue Request JD (2026-12-18)', () => {
+  it('leads a JD-unresolved card that has a draft with Request JD, opening the reply panel on it', async () => {
+    const items = buildContactPriorityQueue(
+      payload({
+        decideApply: {
+          jdUnresolved: [decideLead({ recruiterName: 'Molly Tyle', draftReply: 'Hi Molly,\n\nCould you send the full job description?' })],
+        },
+      }),
+    )
+    const { host } = await show(items)
+    const r = rows(host)[0]
+    expect(actions(r)[0]).toBe('Request JD ▾')
+    expect(r.querySelector('.next-action-status')?.textContent).toBe(
+      'Current status: No full job description yet — ask Molly Tyle for it',
+    )
+    await click(primary(r))
+    expect(replyBox(panel(rows(host)[0])!)!.value).toBe('Hi Molly,\n\nCould you send the full job description?')
+  })
+
+  it('keeps a JD-unresolved card without a draft on Manage lead', async () => {
+    const items = buildContactPriorityQueue(payload({ decideApply: { jdUnresolved: [decideLead()] } }))
+    const { host } = await show(items)
+    expect(actions(rows(host)[0])).not.toContain('Request JD ▾')
+  })
+})
+
 describe('ContactPriorityQueue current status line', () => {
   it('says the recruiter is waiting and where the reply goes, with Open reply as step 1', async () => {
     const { host } = await show(clarify({ draftReply: DRAFT, messageBody: PITCH, replyPlan: LINKEDIN_PLAN }))

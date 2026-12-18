@@ -427,7 +427,10 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
         const fallbackName = item.recruiterName || '(unnamed lead)'
         // Clarify rows with a lead record reply from Manage lead; keyless
         // ones (unmatched InMails) keep Copy reply / Show steps / Reply sent.
-        const replyInPanel = item.stage === 'clarify' && Boolean(item.normalizedKey && item.draftReply)
+        // A JD-unresolved lead with a recruiter to ask gets a Request JD draft
+        // (2026-12-18); it opens in the same reply panel as a Clarify reply.
+        const jdRequest = item.decideBucket === 'jdUnresolved' && Boolean(item.normalizedKey && item.draftReply)
+        const replyInPanel = (item.stage === 'clarify' || jdRequest) && Boolean(item.normalizedKey && item.draftReply)
         // LinkedIn never emails back what Shawn sends, so unmatched LinkedIn
         // cards record the reply through RecordReply instead of a Sent scan.
         const recordable =
@@ -442,8 +445,9 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
         const route = replyInPanel || followupInPanel ? sendRoutes(messageTarget(item))[0] : undefined
         const who = item.recruiterName || 'The recruiter'
         const replyDays = item.unansweredDays ?? item.ageDays
-        const panelStatus =
-          replyInPanel || (recordable && item.replyDue)
+        const panelStatus = jdRequest
+          ? `No full job description yet — ask ${who === 'The recruiter' ? 'the recruiter' : who} for it`
+          : replyInPanel || (recordable && item.replyDue)
           ? `${who} is waiting on you${replyDays != null ? ` (${replyDays}d)` : ''}`
           : `No reply from ${who === 'The recruiter' ? 'the recruiter' : who} in ${item.waitingDays ?? '?'}d — time to follow up`
         const showStatus = replyInPanel || followupInPanel || Boolean(recordable && item.replyDue)
@@ -479,8 +483,9 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
         // record happens to exist yet. Reply/Follow up open the Manage panel
         // when it holds the draft, else the steps detail; same label either way.
         const panelFirst = replyInPanel || followupInPanel
-        const primaryVerb =
-          item.stage === 'send_resume'
+        const primaryVerb = jdRequest
+          ? 'Request JD'
+          : item.stage === 'send_resume'
             ? 'Apply'
             : followupInPanel
               ? 'Follow up'
