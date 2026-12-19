@@ -42,6 +42,21 @@ _SENDER_BLOCK_RE = re.compile(
 _EMAIL_LINE_RE = re.compile(r"(?:Email|E-mail)\s*[:\-]?\s*([\w.+\-]+@[\w\-]+\.[\w.\-]+)", re.I)
 _PHONE_LINE_RE = re.compile(r"(?:Cell|Desk|Phone|Mobile|Direct|Tel)\s*[:\-]?\s*(\+?[\d][\d\s().\-]{6,17}\d)", re.I)
 _FULL_NAME_LINE_RE = re.compile(r"^[A-Z][\w.'-]+(?: [A-Z][\w.'-]+){1,3}$")
+# Plain-email signatures (2026-12-16): many mass-mail recruiter tools (Ceipal
+# and similar) send a sign-off with no "Email:"/"Phone:" labels at all --
+#   Thanks and Regards / Anika Kapoor / Technical Recruiter / anika@x.com
+# so the labeled-line anchors above find nothing and the draft greets no one.
+# A bare address on its own line anchors the name the same way, and a
+# sign-off line ("Thanks and Regards", "Best,") marks where the name starts.
+# The bare address is used ONLY to find the name, never returned as the
+# contact's email: typed signatures carry typos (that one dropped an "s"
+# from the sender's real domain), and the From header is the reliable one.
+_BARE_EMAIL_LINE_RE = re.compile(r"^[ \t]*(?:mailto:)?([\w.+\-]+@[\w\-]+\.[\w.\-]+)[ \t]*$", re.M)
+_SIGNOFF_LINE_RE = re.compile(
+    r"^[ \t]*(?:thanks(?:[ \t]+(?:and|&)[ \t]+regards)?|thank[ \t]+you|many[ \t]+thanks|"
+    r"(?:best|warm|kind|warmest)(?:[ \t]+regards)?|regards|sincerely|cheers)[ \t]*[,.!]?[ \t]*$",
+    re.I | re.M,
+)
 
 # A plain "Firstname Lastname"-shaped line can just as easily be a job
 # title or a company name ("Talent Acquisition Lead", "WaferWire Cloud
@@ -78,6 +93,85 @@ def _normalize(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+# Extra non-name words seen on sign-off-shaped lines in real mail (2026-12-16
+# backfill dry run): "The Pattern Hiring Team", "OUR COMMITMENT TO APPLICANTS",
+# "Western Governors University", "WAYSTAR PERKS", "Technology Hub Inc.".
+_NOT_A_PERSON_WORDS = _TITLE_OR_COMPANY_WORDS | frozenset(
+    {
+        "team", "hiring", "the", "our", "commitment", "applicants", "university",
+        "health", "perks", "hub", "workflow", "automation", "connecting", "best",
+        "warm", "kind", "jobs", "careers", "support", "hr", "people", "systems",
+        "consulting", "services", "technology", "software", "data",
+    }
+)
+_NOREPLY_RE = re.compile(r"no-?reply|do-?not-?reply|jobalerts|notifications?@|alerts?@|messages-noreply", re.I)
+# Shawn's own addresses show up in quoted headers and his own sign-offs.
+_SHAWN_ADDRESSES = frozenset(
+    {
+        "shawn.becker@spexture.com", "sbecker@alum.mit.edu", "scbboston@gmail.com",
+        "sbecker11@icloud.com", "shawnbecker.recruiting@gmail.com", "scbboston.sms@gmail.com",
+        "shawn.becker@yahoo.com",
+    }
+)
+
+
+def _is_person_name(line: str) -> bool:
+    candidate = line.strip().split("|")[0].strip()
+    if not _FULL_NAME_LINE_RE.match(candidate) or candidate.endswith("."):
+        return False
+    return not ({w.lower().strip(".,") for w in candidate.split()} & _NOT_A_PERSON_WORDS)
+
+
+def _nearby_person_name(text: str, anchor_pos: int) -> str:
+    """Like _nearby_full_name, with the stricter not-a-person word list."""
+    for line in text[:anchor_pos].splitlines()[-8:]:
+        if _is_person_name(line):
+            return line.strip().split("|")[0].strip()
+    return ""
+
+
+def is_personal_sender(email: str) -> bool:
+    """False for no-reply/alert relays and Shawn's own addresses."""
+    e = (email or "").strip().lower()
+    return bool(re.fullmatch(r"[\w.+\-]+@[\w\-]+(\.[\w\-]+)*\.[a-z]{2,}", e)) and e not in _SHAWN_ADDRESSES and not _NOREPLY_RE.search(e)
+
+
+def name_matches_address(name: str, email: str) -> bool:
+    """The name's first or last word appears in the address's local part
+    ("Anika Kapoor"/anika@, "Scott McLeod"/smcleod@)."""
+    local = re.sub(r"[^a-z]", "", (email or "").split("@")[0].lower())
+    words = [re.sub(r"[^a-z]", "", w.lower()) for w in (name or "").split()]
+    words = [w for w in words if len(w) >= 3]
+    return bool(local and words) and (words[0] in local or words[-1] in local)
+
+
+def _name_after_signoff(text: str) -> str:
+    """The first person-shaped line within 3 non-blank lines after the LAST
+    sign-off line ("Thanks and Regards" -> "Anika Kapoor")."""
+    matches = list(_SIGNOFF_LINE_RE.finditer(text))
+    if not matches:
+        return ""
+    after = [ln for ln in text[matches[-1].end():].splitlines() if ln.strip()][:3]
+    for line in after:
+        if _is_person_name(line):
+            return line.strip().split("|")[0].strip()
+    return ""
+
+
+def _name_matching_sender(text: str, sender_email: str) -> str:
+    """A signature line whose first word is the sender address's leading name
+    ("anika@..." or "anika.kapoor@..." -> "Anika Kapoor")."""
+    local = (sender_email or "").split("@")[0].lower()
+    first = re.split(r"[._\-+\d]", local)[0]
+    if len(first) < 3:
+        return ""
+    for line in reversed(text.splitlines()):
+        candidate = line.strip().split("|")[0].strip()
+        if _is_person_name(candidate) and candidate.split()[0].lower() == first:
+            return candidate
+    return ""
+
+
 def _nearby_full_name(text: str, anchor_pos: int) -> str:
     """A recruiter's own typed signature ("Manish Khemnani | Centraprise
     Global") is usually fuller than LinkedIn's sender-block display name --
@@ -99,7 +193,7 @@ def _nearby_full_name(text: str, anchor_pos: int) -> str:
     return ""
 
 
-def parse_signature(text: str) -> SignatureInfo:
+def parse_signature(text: str, *, sender_email: str = "", plain_signoff: bool = False) -> SignatureInfo:
     """Returns an empty (falsy) SignatureInfo if nothing usable was found --
     callers should treat that the same as "no signature," not an error."""
     if not text:
@@ -126,5 +220,27 @@ def parse_signature(text: str) -> SignatureInfo:
         phone = phone_match.group(1).strip()
         if not email:
             name = _nearby_full_name(normalized, phone_match.start()) or name
+
+    # Opt-in (plain_signoff=True, or a sender_email given): the contact card
+    # and the reply greeting want this name, but pitch_match's same-pitch
+    # linking must not -- a recruiter's name there would merge her pitch for
+    # a DIFFERENT role into her earlier lead (test_the_poster_on_a_different_
+    # role_is_a_new_lead).
+    if not name and (plain_signoff or sender_email):
+        # Unlabeled plain-email sign-off: a bare address line anchors the
+        # name (last one wins -- the sign-off sits at the end), then the line
+        # after a "Regards"-style sign-off, then the sender's own address.
+        for match in reversed(list(_BARE_EMAIL_LINE_RE.finditer(normalized))):
+            candidate = match.group(1).strip().lower()
+            if candidate in _EXCLUDED_EMAILS or not is_personal_sender(candidate) or any(
+                candidate.endswith(f"@{d}") for d in _EXCLUDED_EMAIL_DOMAINS
+            ):
+                continue
+            name = _nearby_person_name(normalized, match.start())
+            break
+    if not name and (plain_signoff or sender_email):
+        name = _name_after_signoff(normalized)
+    if not name and sender_email and is_personal_sender(sender_email):
+        name = _name_matching_sender(normalized, sender_email)
 
     return SignatureInfo(name=name, email=email, phone=phone)

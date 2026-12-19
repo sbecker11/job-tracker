@@ -41,7 +41,11 @@ def contact_from_message(
 
     `read_signature=False` is for job digests that fan out into several
     roles: a digest's sign-off belongs to no single one of them."""
-    detected = parse_signature(message.combined_text) if direction == "inbound" and read_signature else None
+    detected = (
+        parse_signature(message.combined_text, sender_email=message.from_address or "")
+        if direction == "inbound" and read_signature
+        else None
+    )
     if direction == "inbound":
         email, linkedin_reply_to = contact_addresses_from_inbound(
             from_address=message.from_address,

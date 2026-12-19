@@ -515,7 +515,7 @@ def draft_qualifying_reply(
     `followup`: Shawn has already replied on this thread, so the draft
     thanks them for the update instead of "Thanks for reaching out", and
     `thread_replies` (their later messages) settle what they've answered."""
-    extracted_name = extract_linkedin_sender_name(text)
+    extracted_name = extract_linkedin_sender_name(text) or parse_signature(text, plain_signoff=True).name
     name = known_recruiter_name.strip() or extracted_name
     greeting = greeting_line(name)
     family = _family_name(name)
