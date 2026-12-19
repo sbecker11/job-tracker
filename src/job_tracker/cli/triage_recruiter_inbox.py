@@ -125,6 +125,7 @@ from job_tracker.pipeline.store import (
     find_matching_job,
     is_communication_seen,
     is_own_sent_message,
+    is_non_lead_forward,
     is_self_forward,
     processed_at,
     record_message_processed,
@@ -143,7 +144,7 @@ from job_tracker.pipeline.triage import (
 )
 
 DEFAULT_QUERY = (
-    "label:Category/recruiter_job "
+    "label:Category/recruiter_job -label:Category/political -label:Category/github_error "
     "-label:JobTracker/PURSUE -label:JobTracker/SKIP -label:JobTracker/NEEDS_REVIEW "
     "-label:JobTracker/Linked -label:JobTracker/NeedsFollowup"
 )
@@ -488,6 +489,13 @@ def main(argv: list[str] | None = None) -> int:
                 # His forwards still go through triage.
                 if is_own_sent_message(message.from_address, message.subject):
                     print(f"\n[OWN] {message.subject}  <{message.from_address}>  ({message_id}) — your own message, skipped")
+                    skipped_already_processed += 1
+                    continue
+
+                # Forwards to a non-lead tag (+political, +github, ...) are
+                # classifier feedback or GitHub mail, never a lead (2026-12-18).
+                if is_non_lead_forward(message.to_address):
+                    print(f"\n[NOT A LEAD] {message.subject}  ({message_id}) — sent to a non-lead tag, skipped")
                     skipped_already_processed += 1
                     continue
 

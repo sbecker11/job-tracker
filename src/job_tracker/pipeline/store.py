@@ -2332,6 +2332,20 @@ def is_own_sent_message(from_address: str, subject: str) -> bool:
     return is_own_address(from_address) and not _FORWARD_SUBJECT_RE.match(subject or "")
 
 
+# Hub plus-address tags that mark a forward as NOT a job lead (2026-12-18):
+# Mail ⌃⌥⌘P -> +political (classifier feedback), ⌃⌥⌘G -> +github, and the
+# GitHub-failure sinks. comms-migration files these outside recruiter_job;
+# job-tracker refuses them too, so a forward the hub mislabels (as the first
+# +political batch was, before its rule existed) never becomes a lead or card.
+NON_LEAD_TAGS = ("+political@", "+github@", "+errormessages@", "+runfailures@")
+
+
+def is_non_lead_forward(to_address: str) -> bool:
+    """True for mail sent to one of the hub's non-lead plus-address tags."""
+    to = (to_address or "").lower()
+    return any(tag in to for tag in NON_LEAD_TAGS)
+
+
 def is_self_forward(from_address: str, subject: str) -> bool:
     """A posting Shawn forwarded to himself ("Fwd:", "FW:") — his pick
     (REQUIREMENTS ING-1c), never a reply."""
@@ -2741,7 +2755,11 @@ def record_unmatched_message(conn: sqlite3.Connection, msg: UnmatchedMessage) ->
     Keeps one open row per conversation: older open rows in the same
     conversation are marked superseded by this one. A second copy of an
     email that was already dismissed or resolved inherits that outcome
-    instead of reopening the queue."""
+    instead of reopening the queue.
+
+    Never parks mail sent to a non-lead tag (`NON_LEAD_TAGS`)."""
+    if is_non_lead_forward(getattr(msg, "to_address", "")):
+        return
     cur = conn.execute(
         """
         INSERT OR IGNORE INTO unmatched_messages (
@@ -2846,6 +2864,8 @@ def list_unmatched_messages(
         clauses.append("(dismissed_at IS NULL OR dismissed_at = '')")
     if not include_superseded:
         clauses.append("(superseded_by IS NULL OR superseded_by = '')")
+    # Rows parked before NON_LEAD_TAGS existed (the first +political batch).
+    clauses.extend(f"COALESCE(to_address, '') NOT LIKE '%{tag}%'" for tag in NON_LEAD_TAGS)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     return list(
         conn.execute(f"SELECT * FROM unmatched_messages {where} ORDER BY detected_at DESC")
