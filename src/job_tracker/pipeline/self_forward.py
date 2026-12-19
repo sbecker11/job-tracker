@@ -83,6 +83,24 @@ _NOT_A_POSTING_HOST = re.compile(
     r"teams\.microsoft\.com|meet\.google\.com|outlook\.office\.com|doodle\.com)$",
     re.I,
 )
+# Mail-system links at the foot of a recruiter's email (2026-12-18, ALKU: the
+# Bullhorn unsubscribe link became the apply link). Never a posting.
+_NOT_A_POSTING_PATH = re.compile(
+    r"unsubscribe|opt[-_]?out|email[-_]?preferences|manage[-_]?(?:preferences|subscriptions)"
+    r"|/rest-services/email/",
+    re.I,
+)
+
+
+def _not_a_posting(url: str) -> bool:
+    """A booking/meeting link or a mail-system link: never a listing."""
+    parts = urlparse(url)
+    return bool(
+        _NOT_A_POSTING_HOST.search(parts.netloc)
+        or _NOT_A_POSTING_PATH.search(f"{parts.path}?{parts.query}")
+    )
+
+
 _SIGN_OFF = re.compile(
     r"^(?:(?:best|kind|warm|warmest|many)\s+)?(?:regards|thanks|thank you|sincerely|cheers|best)\b[\s,.!]*$",
     re.I,
@@ -264,7 +282,7 @@ def _listings(lines: list[str]) -> list[_Listing]:
             continue
         label = line[: m.start()].strip()
         url = m.group(1)
-        if _NOT_A_POSTING_HOST.search(urlparse(url).netloc):
+        if _not_a_posting(url):
             continue
         if label and _ROLE_WORD.search(label) and not _CTA.match(label):
             if len(label.split()) > _MAX_TITLE_WORDS:
@@ -363,12 +381,13 @@ def pick_posting(message: EmailMessage) -> ExtractedRole:
         if role is None:
             raise SelfForwardError(f"no job listing found in the forward from {block.sender}")
         text = "\n".join(block.lines)
-        # First link that could be a posting: never a booking/meeting link.
+        # First link that could be a posting: never a booking, meeting or
+        # unsubscribe link.
         url = next(
             (
                 u
                 for u in [*(m.group(1) for m in _URL_IN_LINE.finditer(text)), *(m.group(0) for m in _BARE_URL.finditer(text))]
-                if not _NOT_A_POSTING_HOST.search(urlparse(u).netloc)
+                if not _not_a_posting(u)
             ),
             "",
         )

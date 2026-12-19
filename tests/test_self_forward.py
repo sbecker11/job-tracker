@@ -541,6 +541,32 @@ def test_booking_links_never_make_a_listing(line):
     assert picked_listing_text(_forward(body)) is None
 
 
+def test_recruiter_email_unsubscribe_link_is_not_the_apply_link():
+    # 2026-12-18: the real ALKU email ends with Bullhorn's unsubscribe link,
+    # which became the lead's apply link.
+    body = ALKU.replace(
+        "> ALKU",
+        "> ALKU\n>\n> Unsubscribe <https://public-rest42.bullhornstaffing.com/rest-services/email/"
+        "unsubscribe?privateLabelID=1869&updKey=abc>",
+    )
+    assert body != ALKU
+    role = pick_posting(_forward(body, subject="Fwd: Software Development Contract Opportunity"))
+    assert (role.company, role.title) == ("ALKU", "Software Developer")
+    assert role.apply_url == ""
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Data Engineer <https://mail.agency.com/email/unsubscribe?id=1>",
+        "Data Engineer <https://agency.com/manage-preferences?u=1>",
+    ],
+)
+def test_mail_system_links_never_make_a_listing(line):
+    body = _quoted(["Begin forwarded message:", "", "From: R <r@agency.com>", "Subject: Hi", "", line, "Agency Inc"])
+    assert picked_listing_text(_forward(body)) is None
+
+
 def test_a_sign_off_is_never_a_listings_company():
     body = _quoted(
         ["Begin forwarded message:", "", "From: R <r@agency.com>", "Subject: Hi", "",
