@@ -539,7 +539,8 @@ SeniorLink (now Careforth), BigR.io, ClipFile, Sierra Vista Group, HomePortfolio
 employer to save space: an employer that matters less for this JD still gets its heading, dates, title and \
 one short bullet. Titles for the two not named below: "Senior Software Engineer" for BigR.io and "Co-founder" \
 for ClipFile.
-- The résumé must fit on two pages. Spend the space on the two or three engagements or projects that match \
+- The résumé must fit on two pages, which in this template is about 550 words in total (summary, skills, \
+every heading and bullet, education). Spend the space on the two or three engagements or projects that match \
 this JD best, and keep every other entry to one or two short bullets.
 - Every "experience" entry MUST include a "role_note" with an explicit job title — do not leave it null just \
 because the JD doesn't emphasize titles. Use the candidate profile's canonical titles per employer (e.g. \
@@ -1057,6 +1058,66 @@ def _check_experience_coverage(content: dict) -> list[str]:
     ]
 
 
+# Two pages of the résumé template hold about 550 words. Calibrated 2026-12-19
+# on generated packages: a 537-word résumé fills exactly two pages (checked in
+# Word and in LibreOffice); six résumés of 586-791 words all ran to three.
+_RESUME_MAX_WORDS = 550
+
+
+def _resume_word_count(resume: dict) -> int:
+    parts: list[str] = [str(resume.get("positioning_line") or ""), str(resume.get("summary") or "")]
+    parts += [str(x) for x in resume.get("skills") or []]
+    for entry in resume.get("experience") or []:
+        parts += [str(entry.get("employer") or ""), str(entry.get("dates") or ""), str(entry.get("role_note") or "")]
+        parts += [str(b) for b in entry.get("bullets") or []]
+        for sub in entry.get("subsections") or []:
+            parts.append(str(sub.get("heading") or ""))
+            parts += [str(b) for b in sub.get("bullets") or []]
+    parts += [str(x) for x in resume.get("education") or []]
+    return sum(len(p.split()) for p in parts)
+
+
+def _check_resume_length(content: dict) -> list[str]:
+    words = _resume_word_count(content.get("resume") or {})
+    if words <= _RESUME_MAX_WORDS:
+        return []
+    return [
+        f"résumé is about {words} words; two pages hold about {_RESUME_MAX_WORDS} — "
+        "it will likely run to a third page, trim before sending"
+    ]
+
+
+_RESUME_TRIM_SYSTEM_PROMPT = """The "resume" object in the JSON below is about {words} words and must come \
+down to at most {limit} words so it fits on two pages. Shorten it and change nothing else:
+- Keep every "experience" entry, in the same order, with its employer, dates and role_note unchanged.
+- Shorten by tightening wording, merging or dropping the bullets least relevant to the role, and trimming the \
+skills list. Cut most from the oldest employers; each must keep at least one bullet.
+- Do not add any fact, number, tool or claim that is not already in the text.
+- Leave "cover_letter" and "education" exactly as they are.
+
+Respond with ONLY the corrected raw JSON object, same schema and keys, no markdown fences, no prose."""
+
+
+def _trim_resume_to_length(content: dict, *, model: str, client=None) -> tuple[dict, list[CallMetrics]]:
+    """One model call that shortens an over-length résumé. Keeps the original
+    if the call fails, drops an employer, or does not make it shorter."""
+    words = _resume_word_count(content.get("resume") or {})
+    system = _RESUME_TRIM_SYSTEM_PROMPT.format(words=words, limit=_RESUME_MAX_WORDS)
+    try:
+        trimmed, calls = _call_and_parse_json(
+            system, json.dumps(content), model=model, client=client, max_tokens=16000, step="generate_length_trim"
+        )
+    except (json.JSONDecodeError, LLMApplyError) as exc:
+        logger.warning("Résumé length-trim pass failed (%s); keeping the original length", exc)
+        return content, []
+    new_words = _resume_word_count(trimmed.get("resume") or {})
+    lost = [w for w in _check_experience_coverage(trimmed) if w not in _check_experience_coverage(content)]
+    if not new_words or new_words >= words or lost or not (trimmed.get("cover_letter") or {}).get("paragraphs"):
+        logger.warning("Résumé length-trim pass returned unusable content; keeping the original")
+        return content, calls
+    return trimmed, calls
+
+
 _FOLLOWUP_KINDS = ("thank_you", "status_check_in")
 
 _THANK_YOU_SYSTEM_PROMPT = """You are drafting a short, warm, professional thank-you email from {name} to a \
@@ -1543,6 +1604,10 @@ def generate_package(
         warnings = _check_house_rules(content, company=company)
         if warnings:
             logger.warning("House-rule violations persisted after repair pass for %s / %s: %s", company, title, warnings)
+    if _check_resume_length(content):
+        content, trim_calls = _trim_resume_to_length(content, model=model, client=client)
+        generate_calls += trim_calls
+        warnings = [*_check_house_rules(content, company=company), *_check_resume_length(content)]
     coverage = _check_experience_coverage(content)
     if coverage:
         logger.warning("Generated résumé for %s / %s leaves out employers: %s", company, title, coverage)
@@ -1695,6 +1760,10 @@ def generate_two_tier_package(
         warnings = _check_house_rules(content, company=company)
         if warnings:
             logger.warning("House-rule violations persisted after repair pass for %s / %s: %s", company, title, warnings)
+    if _check_resume_length(content):
+        content, trim_calls = _trim_resume_to_length(content, model=model, client=client)
+        generate_calls += trim_calls
+        warnings = [*_check_house_rules(content, company=company), *_check_resume_length(content)]
     coverage = _check_experience_coverage(content)
     if coverage:
         logger.warning("Generated résumé for %s / %s leaves out employers: %s", company, title, coverage)

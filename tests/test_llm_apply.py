@@ -986,3 +986,46 @@ def test_generate_package_warns_about_missing_employer_without_a_repair_call(tmp
     )
     assert len(client.calls) == 2  # evaluate, generate: no repair call for a missing employer
     assert len(result.warnings) == 1 and "BigR.io" in result.warnings[0]
+
+
+def _long_content(words_per_bullet: int) -> dict:
+    resume = json.loads(json.dumps(_CLEAN_CONTENT["resume"]))
+    resume["experience"][0]["bullets"] = [" ".join(["word"] * words_per_bullet)]
+    return {"resume": resume, "cover_letter": _CLEAN_CONTENT["cover_letter"]}
+
+
+def test_check_resume_length_flags_only_over_length_resumes():
+    assert llm_apply._check_resume_length(_CLEAN_CONTENT) == []
+    warnings = llm_apply._check_resume_length(_long_content(700))
+    assert len(warnings) == 1 and "third page" in warnings[0]
+
+
+def test_generate_package_trims_an_over_length_resume(tmp_path):
+    client = _FakeClient(responses=[
+        (_EVAL_PAYLOAD_PURSUE, 1000, 200),
+        (json.dumps(_long_content(700)), 1500, 1500),
+        (json.dumps(_long_content(100)), 900, 600),
+    ])
+    result = llm_apply.generate_package(
+        "JD text", company="Acme", title="Engineer", model="claude-haiku-4-5", client=client, output_root=tmp_path
+    )
+    assert len(client.calls) == 3  # evaluate, generate, length trim
+    assert result.warnings == []
+    assert result.generate_metrics.output_tokens == 1500 + 600
+    text = "\n".join(p.text for p in Document(result.resume_path).paragraphs)
+    assert len(text.split()) < 300
+
+
+def test_generate_package_keeps_original_and_warns_when_trim_drops_an_employer(tmp_path):
+    bad = _long_content(100)
+    bad["resume"]["experience"] = [e for e in bad["resume"]["experience"] if e["employer"] != "ClipFile"]
+    client = _FakeClient(responses=[
+        (_EVAL_PAYLOAD_PURSUE, 1000, 200),
+        (json.dumps(_long_content(700)), 1500, 1500),
+        (json.dumps(bad), 900, 600),
+    ])
+    result = llm_apply.generate_package(
+        "JD text", company="Acme", title="Engineer", model="claude-haiku-4-5", client=client, output_root=tmp_path
+    )
+    assert len(result.warnings) == 1 and "third page" in result.warnings[0]
+    assert "ClipFile" in "\n".join(p.text for p in Document(result.resume_path).paragraphs)
