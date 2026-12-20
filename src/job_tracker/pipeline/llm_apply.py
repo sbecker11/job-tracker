@@ -534,7 +534,13 @@ omit the topic entirely; do not reassure the reader about it.
 - Do NOT include years on any degree, patent, or certification.
 - Tailor bullets/skills selection to this specific JD by choosing from the candidate's real portfolio \
 projects and technical anchors — pick what's actually relevant, don't list everything.
-- If HomePortfolio is included in "experience", it must be the LAST entry.
+- "experience" MUST contain all six employers, in exactly this order: Spexture (Independent Consulting), \
+SeniorLink (now Careforth), BigR.io, ClipFile, Sierra Vista Group, HomePortfolio (always LAST). Never drop an \
+employer to save space: an employer that matters less for this JD still gets its heading, dates, title and \
+one short bullet. Titles for the two not named below: "Senior Software Engineer" for BigR.io and "Co-founder" \
+for ClipFile.
+- The résumé must fit on two pages. Spend the space on the two or three engagements or projects that match \
+this JD best, and keep every other entry to one or two short bullets.
 - Every "experience" entry MUST include a "role_note" with an explicit job title — do not leave it null just \
 because the JD doesn't emphasize titles. Use the candidate profile's canonical titles per employer (e.g. \
 "Independent Consultant — Senior Software Engineer / Data Engineer" for Spexture, "Senior Data Engineer" or \
@@ -1016,6 +1022,41 @@ def _check_house_rules(content: dict, *, company: str) -> list[str]:
     return warnings
 
 
+# CLAUDE.md §5: every tailored résumé lists all six employers, in this order.
+# (marker matched in the employer heading, name used in warnings)
+_CANONICAL_EMPLOYERS = (
+    ("spexture", "Spexture (Independent Consulting)"),
+    ("seniorlink", "SeniorLink (now Careforth)"),
+    ("bigr", "BigR.io"),
+    ("clipfile", "ClipFile"),
+    ("sierra vista", "Sierra Vista Group"),
+    ("homeportfolio", "HomePortfolio"),
+)
+
+
+def _experience_rank(entry: dict) -> int:
+    employer = str(entry.get("employer", "")).lower()
+    for rank, (marker, _name) in enumerate(_CANONICAL_EMPLOYERS):
+        if marker in employer:
+            return rank
+    return len(_CANONICAL_EMPLOYERS) - 1  # unknown employer: ahead of HomePortfolio
+
+
+def _check_experience_coverage(content: dict) -> list[str]:
+    """Warn when the résumé leaves out one of the six employers. Kept apart
+    from `_check_house_rules` on purpose: the repair pass only deletes text
+    and has no profile to write a missing entry from, so these warnings go
+    to the user without a repair call."""
+    employers = " | ".join(
+        str(e.get("employer", "")).lower() for e in (content.get("resume") or {}).get("experience") or []
+    )
+    return [
+        f"résumé is missing employer {name!r} — CLAUDE.md §5 lists all six; add it before sending"
+        for marker, name in _CANONICAL_EMPLOYERS
+        if marker not in employers
+    ]
+
+
 _FOLLOWUP_KINDS = ("thank_you", "status_check_in")
 
 _THANK_YOU_SYSTEM_PROMPT = """You are drafting a short, warm, professional thank-you email from {name} to a \
@@ -1373,8 +1414,10 @@ def render_resume(
         doc.add_paragraph(", ".join(resume["skills"]))
 
     experience = list(resume.get("experience") or [])
-    # Safety net: HomePortfolio must be last regardless of what the model returned.
-    experience.sort(key=lambda e: 1 if "homeportfolio" in str(e.get("employer", "")).lower() else 0)
+    # Safety net: canonical employer order (CLAUDE.md §5), HomePortfolio last,
+    # regardless of what the model returned. The sort is stable, so entries
+    # for an employer this list does not know keep their place before HomePortfolio.
+    experience.sort(key=_experience_rank)
 
     if experience:
         doc.add_heading("Experience", level=2)
@@ -1500,6 +1543,10 @@ def generate_package(
         warnings = _check_house_rules(content, company=company)
         if warnings:
             logger.warning("House-rule violations persisted after repair pass for %s / %s: %s", company, title, warnings)
+    coverage = _check_experience_coverage(content)
+    if coverage:
+        logger.warning("Generated résumé for %s / %s leaves out employers: %s", company, title, coverage)
+        warnings = [*warnings, *coverage]
 
     resume_path = render_resume(
         content.get("resume") or {}, company=company, title=title, out_dir=output_root,
@@ -1648,6 +1695,10 @@ def generate_two_tier_package(
         warnings = _check_house_rules(content, company=company)
         if warnings:
             logger.warning("House-rule violations persisted after repair pass for %s / %s: %s", company, title, warnings)
+    coverage = _check_experience_coverage(content)
+    if coverage:
+        logger.warning("Generated résumé for %s / %s leaves out employers: %s", company, title, coverage)
+        warnings = [*warnings, *coverage]
 
     result.resume_path = render_resume(
         content.get("resume") or {}, company=company, title=title, out_dir=output_root,

@@ -118,6 +118,10 @@ _CLEAN_CONTENT = {
             {"employer": "Spexture (Independent Consulting)", "dates": "2019-present", "role_note": None, "bullets": ["Built things."], "subsections": [
                 {"heading": "Spexture Portfolio Projects", "bullets": ["Built linkage-engine."]},
             ]},
+            {"employer": "SeniorLink (now Careforth)", "dates": "02/2017 – 11/2019", "role_note": "Senior Data Engineer", "bullets": ["Ran pipelines."], "subsections": []},
+            {"employer": "BigR.io", "dates": "09/2016 – 02/2017", "role_note": "Senior Software Engineer", "bullets": ["Built a service."], "subsections": []},
+            {"employer": "ClipFile", "dates": "01/2011 – 02/2017", "role_note": "Co-founder", "bullets": ["Built a product."], "subsections": []},
+            {"employer": "Sierra Vista Group", "dates": "12/2002 – 12/2011", "role_note": "Co-founder and Technical Lead", "bullets": ["Led clients."], "subsections": []},
         ],
         "education": ["PhD, Computer Vision — MIT Media Lab"],
     },
@@ -951,3 +955,34 @@ def test_generate_followup_message_flags_work_authorization_statement():
     client = _FakeClient(responses=["Hi,\n\nI am a US citizen and available immediately.\n\nShawn Becker"])
     result = llm_apply.generate_followup_message("thank_you", company="Acme", title="Engineer", client=client)
     assert any("work-authorization" in w for w in result.warnings)
+
+
+def test_check_experience_coverage_names_each_missing_employer():
+    content = {"resume": {"experience": [
+        {"employer": "Spexture (Independent Consulting)"}, {"employer": "SeniorLink (now Careforth)"},
+        {"employer": "Sierra Vista Group"}, {"employer": "HomePortfolio"},
+    ]}}
+    warnings = llm_apply._check_experience_coverage(content)
+    assert len(warnings) == 2
+    assert any("BigR.io" in w for w in warnings) and any("ClipFile" in w for w in warnings)
+    assert llm_apply._check_experience_coverage(_CLEAN_CONTENT) == []
+
+
+def test_render_resume_puts_employers_in_canonical_order(tmp_path):
+    names = ["HomePortfolio", "ClipFile", "Sierra Vista Group", "BigR.io", "Spexture (Independent Consulting)", "SeniorLink (now Careforth)"]
+    resume = {"experience": [{"employer": n, "dates": "x", "role_note": "t", "bullets": ["b"]} for n in names]}
+    path = llm_apply.render_resume(resume, company="Acme", title="Engineer", out_dir=tmp_path)
+    text = "\n".join(p.text for p in Document(path).paragraphs)
+    order = [text.index(n) for n in ["Spexture", "SeniorLink", "BigR.io", "ClipFile", "Sierra Vista", "HomePortfolio"]]
+    assert order == sorted(order)
+
+
+def test_generate_package_warns_about_missing_employer_without_a_repair_call(tmp_path):
+    thin = {"resume": {**_CLEAN_CONTENT["resume"], "experience": [e for e in _CLEAN_CONTENT["resume"]["experience"] if e["employer"] != "BigR.io"]},
+            "cover_letter": _CLEAN_CONTENT["cover_letter"]}
+    client = _FakeClient(responses=[(_EVAL_PAYLOAD_PURSUE, 1000, 200), (json.dumps(thin), 1500, 1500)])
+    result = llm_apply.generate_package(
+        "JD text", company="Acme", title="Engineer", model="claude-haiku-4-5", client=client, output_root=tmp_path
+    )
+    assert len(client.calls) == 2  # evaluate, generate: no repair call for a missing employer
+    assert len(result.warnings) == 1 and "BigR.io" in result.warnings[0]
