@@ -70,6 +70,15 @@ class Fakes:
             return []
         return list(self.warn_for.get(title, []))
 
+    def check_and_repair(self, content, *, company, title, model, client=None):
+        """Stand-in for llm_apply.check_and_repair_content: check, one repair call, check again."""
+        calls = []
+        warnings = self.check(content, company=company)
+        if warnings:
+            content, calls = self.repair(content, issues=warnings, model=model)
+            warnings = self.check(content, company=company)
+        return content, warnings, calls
+
     def repair(self, content, *, issues, model, client=None):
         self.repaired.append({"title": content["resume"]["title"], "issues": issues, "model": model})
         fixed = {
@@ -123,8 +132,7 @@ def fakes(tmp_path, root, monkeypatch):
     monkeypatch.setattr(regen, "DEFAULT_OUTPUT_ROOT", tmp_path / "default-root")
     monkeypatch.setattr(regen, "DEFAULT_DB_PATH", tmp_path / "default-leads.db")
     monkeypatch.setattr(regen, "_generate_content", f.generate)
-    monkeypatch.setattr(regen, "_check_house_rules", f.check)
-    monkeypatch.setattr(regen, "_repair_house_rule_violations", f.repair)
+    monkeypatch.setattr(regen, "check_and_repair_content", f.check_and_repair)
     monkeypatch.setattr(regen, "render_resume", f.render_resume)
     monkeypatch.setattr(regen, "render_cover_letter", f.render_cover_letter)
     return f
@@ -290,3 +298,20 @@ def test_no_confirmed_pursue_leads_means_nothing_to_do(db_path, root, fakes, cap
     assert out.rstrip().endswith("Done. regenerated: 0  errors: 0  total LLM cost: $0.00")
     assert fakes.generated == []
     assert list(root.iterdir()) == []
+
+
+def test_lead_flag_regenerates_only_named_leads_whatever_their_verdict(db_path, root, fakes, capsys):
+    _seed(db_path)
+
+    assert _run(db_path, root, "--lead", "initech::tester", "--lead", "acme::analyst") == 0
+
+    assert [(g["company"], g["title"]) for g in fakes.generated] == [("Acme", "Analyst"), ("Initech", "Tester")]
+
+
+def test_lead_flag_stops_when_a_named_lead_has_no_stored_job_description(db_path, root, fakes, capsys):
+    _seed(db_path)
+
+    assert _run(db_path, root, "--lead", "initech::writer", "--lead", "acme::analyst") == 2
+
+    assert fakes.generated == []
+    assert "initech::writer" in capsys.readouterr().err

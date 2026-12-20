@@ -537,8 +537,8 @@ projects and technical anchors — pick what's actually relevant, don't list eve
 - "experience" MUST contain all six employers, in exactly this order: Spexture (Independent Consulting), \
 SeniorLink (now Careforth), BigR.io, ClipFile, Sierra Vista Group, HomePortfolio (always LAST). Never drop an \
 employer to save space: an employer that matters less for this JD still gets its heading, dates, title and \
-one short bullet. Titles for the two not named below: "Senior Software Engineer" for BigR.io and "Co-founder" \
-for ClipFile.
+one short bullet. Titles for the two not named below: "Senior Software Engineer" for BigR.io and \
+"Co-founder — AI/NLP Senior Full-Stack Engineer" for ClipFile.
 - The résumé must fit on two pages, which in this template is about 550 words in total (summary, skills, \
 every heading and bullet, education). Spend the space on the two or three engagements or projects that match \
 this JD best, and keep every other entry to one or two short bullets.
@@ -1550,6 +1550,33 @@ def render_cover_letter(
     return out_path
 
 
+def check_and_repair_content(
+    content: dict, *, company: str, title: str, model: str, client=None
+) -> tuple[dict, list[str], list[CallMetrics]]:
+    """Every check a generated package gets before it is written: house rules
+    (one repair call), résumé length (one trim call) and employer coverage
+    (warning only). Returns the content to render, the warnings still
+    standing, and the metrics of any extra model calls."""
+    generate_calls: list[CallMetrics] = []
+    warnings = _check_house_rules(content, company=company)
+    if warnings:
+        logger.warning("Generated content for %s / %s failed house-rule checks: %s", company, title, warnings)
+        content, repair_calls = _repair_house_rule_violations(content, issues=warnings, model=model, client=client)
+        generate_calls += repair_calls
+        warnings = _check_house_rules(content, company=company)
+        if warnings:
+            logger.warning("House-rule violations persisted after repair pass for %s / %s: %s", company, title, warnings)
+    if _check_resume_length(content):
+        content, trim_calls = _trim_resume_to_length(content, model=model, client=client)
+        generate_calls += trim_calls
+        warnings = [*_check_house_rules(content, company=company), *_check_resume_length(content)]
+    coverage = _check_experience_coverage(content)
+    if coverage:
+        logger.warning("Generated résumé for %s / %s leaves out employers: %s", company, title, coverage)
+        warnings = [*warnings, *coverage]
+    return content, warnings, generate_calls
+
+
 def generate_package(
     jd_text: str,
     *,
@@ -1596,22 +1623,10 @@ def generate_package(
         return PackageResult(evaluation=evaluation, jd_path=jd_path, review_path=review_path)
 
     content, generate_calls = _generate_content(jd_text, company=company, title=title, model=model, client=client)
-    warnings = _check_house_rules(content, company=company)
-    if warnings:
-        logger.warning("Generated content for %s / %s failed house-rule checks: %s", company, title, warnings)
-        content, repair_calls = _repair_house_rule_violations(content, issues=warnings, model=model, client=client)
-        generate_calls += repair_calls
-        warnings = _check_house_rules(content, company=company)
-        if warnings:
-            logger.warning("House-rule violations persisted after repair pass for %s / %s: %s", company, title, warnings)
-    if _check_resume_length(content):
-        content, trim_calls = _trim_resume_to_length(content, model=model, client=client)
-        generate_calls += trim_calls
-        warnings = [*_check_house_rules(content, company=company), *_check_resume_length(content)]
-    coverage = _check_experience_coverage(content)
-    if coverage:
-        logger.warning("Generated résumé for %s / %s leaves out employers: %s", company, title, coverage)
-        warnings = [*warnings, *coverage]
+    content, warnings, check_calls = check_and_repair_content(
+        content, company=company, title=title, model=model, client=client
+    )
+    generate_calls += check_calls
 
     resume_path = render_resume(
         content.get("resume") or {}, company=company, title=title, out_dir=output_root,
@@ -1752,22 +1767,10 @@ def generate_two_tier_package(
         return result
 
     content, generate_calls = _generate_content(jd_text, company=company, title=title, model=model, client=client)
-    warnings = _check_house_rules(content, company=company)
-    if warnings:
-        logger.warning("Generated content for %s / %s failed house-rule checks: %s", company, title, warnings)
-        content, repair_calls = _repair_house_rule_violations(content, issues=warnings, model=model, client=client)
-        generate_calls += repair_calls
-        warnings = _check_house_rules(content, company=company)
-        if warnings:
-            logger.warning("House-rule violations persisted after repair pass for %s / %s: %s", company, title, warnings)
-    if _check_resume_length(content):
-        content, trim_calls = _trim_resume_to_length(content, model=model, client=client)
-        generate_calls += trim_calls
-        warnings = [*_check_house_rules(content, company=company), *_check_resume_length(content)]
-    coverage = _check_experience_coverage(content)
-    if coverage:
-        logger.warning("Generated résumé for %s / %s leaves out employers: %s", company, title, coverage)
-        warnings = [*warnings, *coverage]
+    content, warnings, check_calls = check_and_repair_content(
+        content, company=company, title=title, model=model, client=client
+    )
+    generate_calls += check_calls
 
     result.resume_path = render_resume(
         content.get("resume") or {}, company=company, title=title, out_dir=output_root,

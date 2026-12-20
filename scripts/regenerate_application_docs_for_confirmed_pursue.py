@@ -27,10 +27,9 @@ if str(_SRC) not in sys.path:
 from job_tracker.pipeline.llm_apply import (  # noqa: E402
     DEFAULT_MODEL,
     DEFAULT_OUTPUT_ROOT,
-    _check_house_rules,
     _generate_content,
-    _repair_house_rule_violations,
     _sum_metrics,
+    check_and_repair_content,
     render_cover_letter,
     render_resume,
 )
@@ -44,15 +43,34 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--output-root", type=Path, default=DEFAULT_OUTPUT_ROOT)
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument(
+        "--lead", action="append", default=[], metavar="NORMALIZED_KEY",
+        help="Regenerate only this lead (its normalized_key, e.g. 'acme::data engineer'), whatever its "
+        "verdict. Repeat for several leads.",
+    )
     args = ap.parse_args(argv)
 
     conn = connect(args.db)
-    rows = conn.execute(
-        "SELECT normalized_key, company, title, jd_text FROM job_leads "
-        "WHERE verdict = 'pursue' AND llm_verdict = 'pursue' "
-        "AND jd_text IS NOT NULL AND jd_text != '' "
-        "ORDER BY company, title"
-    ).fetchall()
+    if args.lead:
+        marks = ",".join("?" * len(args.lead))
+        rows = conn.execute(
+            "SELECT normalized_key, company, title, jd_text FROM job_leads "
+            f"WHERE normalized_key IN ({marks}) AND jd_text IS NOT NULL AND jd_text != '' "
+            "ORDER BY company, title",
+            args.lead,
+        ).fetchall()
+        missing = sorted(set(args.lead) - {r["normalized_key"] for r in rows})
+        if missing:
+            print(f"No lead with a stored job description for: {missing}", file=sys.stderr)
+            conn.close()
+            return 2
+    else:
+        rows = conn.execute(
+            "SELECT normalized_key, company, title, jd_text FROM job_leads "
+            "WHERE verdict = 'pursue' AND llm_verdict = 'pursue' "
+            "AND jd_text IS NOT NULL AND jd_text != '' "
+            "ORDER BY company, title"
+        ).fetchall()
     leads = [dict(r) for r in rows]
     if args.limit:
         leads = leads[: args.limit]
@@ -76,13 +94,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[{i}/{len(leads)}] {company} / {title} ...", flush=True)
         try:
             content, generate_calls = _generate_content(jd_text, company=company, title=title, model=args.model)
-            warnings = _check_house_rules(content, company=company)
-            if warnings:
-                content, repair_calls = _repair_house_rule_violations(
-                    content, issues=warnings, model=args.model
-                )
-                generate_calls += repair_calls
-                warnings = _check_house_rules(content, company=company)
+            content, warnings, check_calls = check_and_repair_content(
+                content, company=company, title=title, model=args.model
+            )
+            generate_calls += check_calls
 
             resume_path = render_resume(
                 content.get("resume") or {}, company=company, title=title,
