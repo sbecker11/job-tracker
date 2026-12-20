@@ -66,3 +66,12 @@ def _no_outside_network(monkeypatch):
         return real_connect(self, address, *args, **kwargs)
 
     monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+
+
+@pytest.fixture(autouse=True)
+def _no_libreoffice(monkeypatch):
+    """No test starts LibreOffice to count a résumé's pages; a test of the
+    page check supplies its own count."""
+    from job_tracker.pipeline import llm_apply
+
+    monkeypatch.setattr(llm_apply, "_soffice_path", lambda: None)

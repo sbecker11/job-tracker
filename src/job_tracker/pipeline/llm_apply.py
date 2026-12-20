@@ -25,6 +25,9 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -550,6 +553,10 @@ Lead" for Sierra Vista Group, "Co-founder & CTO" for HomePortfolio).
 - Under Spexture (Independent Consulting), subsection headings must be exactly "Spexture Portfolio Projects" \
 and "Spexture Client Engagements" (not the shorter "Portfolio Projects" / "Client Engagements").
 - The cover letter body should tie 2-3 concrete real engagements/projects to this JD's stated needs.
+- For BigR.io, write "voice-to-text service"; do NOT name Amazon Transcribe (the profile records an \
+unresolved date conflict for it).
+- Never write "exactly the" about a match between past work and this role; say "the same class of" or \
+"closely mirrors".
 - Do not write a salutation naming a specific person unless one is explicitly given in the job description \
 below; otherwise use "Dear Hiring Team,".
 
@@ -1098,11 +1105,14 @@ skills list. Cut most from the oldest employers; each must keep at least one bul
 Respond with ONLY the corrected raw JSON object, same schema and keys, no markdown fences, no prose."""
 
 
-def _trim_resume_to_length(content: dict, *, model: str, client=None) -> tuple[dict, list[CallMetrics]]:
-    """One model call that shortens an over-length résumé. Keeps the original
-    if the call fails, drops an employer, or does not make it shorter."""
+def _trim_resume_to_length(
+    content: dict, *, model: str, client=None, limit: int = _RESUME_MAX_WORDS
+) -> tuple[dict, list[CallMetrics]]:
+    """One model call that shortens an over-length résumé to `limit` words.
+    Keeps the original if the call fails, drops an employer, or does not make
+    it shorter."""
     words = _resume_word_count(content.get("resume") or {})
-    system = _RESUME_TRIM_SYSTEM_PROMPT.format(words=words, limit=_RESUME_MAX_WORDS)
+    system = _RESUME_TRIM_SYSTEM_PROMPT.format(words=words, limit=limit)
     try:
         trimmed, calls = _call_and_parse_json(
             system, json.dumps(content), model=model, client=client, max_tokens=16000, step="generate_length_trim"
@@ -1116,6 +1126,89 @@ def _trim_resume_to_length(content: dict, *, model: str, client=None) -> tuple[d
         logger.warning("Résumé length-trim pass returned unusable content; keeping the original")
         return content, calls
     return trimmed, calls
+
+
+_RESUME_MAX_PAGES = 2
+_SOFFICE_MAC = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+_PDF_PAGE_RE = re.compile(rb"/Type\s*/Page(?![a-zA-Z])")
+
+
+def _soffice_path() -> str | None:
+    """LibreOffice's command-line program, or None when it is not installed."""
+    found = os.environ.get("JOB_TRACKER_SOFFICE") or shutil.which("soffice")
+    if found:
+        return found
+    return _SOFFICE_MAC if os.path.exists(_SOFFICE_MAC) else None
+
+
+def docx_page_count(path: Path) -> int | None:
+    """Pages the DOCX takes when rendered (LibreOffice, headless), or None when
+    it cannot be measured: LibreOffice missing, the file missing, or the
+    conversion failing. Never raises. A word count cannot stand in for this:
+    résumés of 495-532 words ran to three pages while one of 537 fit on two
+    (2026-12-19), because headings and short lines cost as much as full ones."""
+    soffice = _soffice_path()
+    if not soffice or not Path(path).is_file():
+        return None
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Its own profile folder, so a LibreOffice the user has open cannot block it.
+            subprocess.run(
+                [
+                    soffice, f"-env:UserInstallation=file://{tmp}/profile", "--headless",
+                    "--convert-to", "pdf", "--outdir", tmp, str(path),
+                ],
+                capture_output=True, timeout=120, check=False,
+            )
+            pdf = Path(tmp) / (Path(path).stem + ".pdf")
+            if not pdf.is_file():
+                return None
+            return len(_PDF_PAGE_RE.findall(pdf.read_bytes())) or None
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("Could not count pages of %s: %s", path, exc)
+        return None
+
+
+def fit_resume_to_pages(
+    content: dict, resume_path: Path, *, rerender, model: str, client=None, attempts: int = 3
+) -> tuple[dict, Path, list[str], list[CallMetrics]]:
+    """Measure the rendered résumé and, while it runs past two pages, shorten
+    it by a tenth and render it again (`rerender(content) -> path`). Returns
+    the content and path finally on disk, a warning if it is still too long,
+    and the metrics of the trim calls. Does nothing when pages cannot be
+    counted."""
+    calls: list[CallMetrics] = []
+    pages = docx_page_count(resume_path)
+    for _ in range(attempts):
+        if pages is None or pages <= _RESUME_MAX_PAGES:
+            break
+        words = _resume_word_count(content.get("resume") or {})
+        trimmed, trim_calls = _trim_resume_to_length(content, model=model, client=client, limit=int(words * 0.9))
+        calls += trim_calls
+        if trimmed is content:
+            break
+        content = trimmed
+        resume_path = rerender(content)
+        pages = docx_page_count(resume_path)
+    warnings = []
+    if pages is not None and pages > _RESUME_MAX_PAGES:
+        warnings.append(f"résumé renders to {pages} pages, the limit is {_RESUME_MAX_PAGES} — trim before sending")
+    return content, resume_path, warnings, calls
+
+
+_EMPTY_CONTENT_WARNING = (
+    "the generator returned no résumé or cover-letter text — nothing was written; "
+    "any earlier package in the folder is unchanged"
+)
+
+
+def content_is_empty(content: dict) -> bool:
+    """True when a generate call came back without a résumé body or a letter
+    (seen 2026-12-19 on a lead with a dealbreaker: the model declined, and a
+    header-only résumé replaced the package already in the folder)."""
+    resume = content.get("resume") or {}
+    letter = content.get("cover_letter") or {}
+    return not (resume.get("experience") or resume.get("summary") or letter.get("paragraphs"))
 
 
 _FOLLOWUP_KINDS = ("thank_you", "status_check_in")
@@ -1627,11 +1720,25 @@ def generate_package(
         content, company=company, title=title, model=model, client=client
     )
     generate_calls += check_calls
+    if content_is_empty(content):
+        logger.warning("Generator returned no package content for %s / %s", company, title)
+        return PackageResult(
+            evaluation=evaluation, jd_path=jd_path, review_path=review_path,
+            warnings=[_EMPTY_CONTENT_WARNING],
+            generate_metrics=_sum_metrics("generate", model, generate_calls),
+        )
 
-    resume_path = render_resume(
-        content.get("resume") or {}, company=company, title=title, out_dir=output_root,
-        multi_lead=multi_lead, sibling_titles=sibling_titles,
+    def _render(c: dict) -> Path:
+        return render_resume(
+            c.get("resume") or {}, company=company, title=title, out_dir=output_root,
+            multi_lead=multi_lead, sibling_titles=sibling_titles,
+        )
+
+    content, resume_path, fit_warnings, fit_calls = fit_resume_to_pages(
+        content, _render(content), rerender=_render, model=model, client=client
     )
+    warnings = [*warnings, *fit_warnings]
+    generate_calls += fit_calls
     cover_letter_path = render_cover_letter(
         content.get("cover_letter") or {}, company=company, title=title, out_dir=output_root,
         multi_lead=multi_lead, sibling_titles=sibling_titles,
@@ -1771,11 +1878,23 @@ def generate_two_tier_package(
         content, company=company, title=title, model=model, client=client
     )
     generate_calls += check_calls
+    if content_is_empty(content):
+        logger.warning("Generator returned no package content for %s / %s", company, title)
+        result.warnings = [_EMPTY_CONTENT_WARNING]
+        result.generate_metrics = _sum_metrics("generate", model, generate_calls)
+        return result
 
-    result.resume_path = render_resume(
-        content.get("resume") or {}, company=company, title=title, out_dir=output_root,
-        multi_lead=multi_lead, sibling_titles=sibling_titles,
+    def _render(c: dict) -> Path:
+        return render_resume(
+            c.get("resume") or {}, company=company, title=title, out_dir=output_root,
+            multi_lead=multi_lead, sibling_titles=sibling_titles,
+        )
+
+    content, result.resume_path, fit_warnings, fit_calls = fit_resume_to_pages(
+        content, _render(content), rerender=_render, model=model, client=client
     )
+    warnings = [*warnings, *fit_warnings]
+    generate_calls += fit_calls
     result.cover_letter_path = render_cover_letter(
         content.get("cover_letter") or {}, company=company, title=title, out_dir=output_root,
         multi_lead=multi_lead, sibling_titles=sibling_titles,

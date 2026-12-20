@@ -30,6 +30,8 @@ from job_tracker.pipeline.llm_apply import (  # noqa: E402
     _generate_content,
     _sum_metrics,
     check_and_repair_content,
+    content_is_empty,
+    fit_resume_to_pages,
     render_cover_letter,
     render_resume,
 )
@@ -98,11 +100,20 @@ def main(argv: list[str] | None = None) -> int:
                 content, company=company, title=title, model=args.model
             )
             generate_calls += check_calls
+            if content_is_empty(content):
+                raise RuntimeError("the generator returned no résumé or cover-letter text; nothing written")
 
-            resume_path = render_resume(
-                content.get("resume") or {}, company=company, title=title,
-                out_dir=args.output_root, multi_lead=multi_lead, sibling_titles=sibling_titles,
+            def _render(c, company=company, title=title, multi_lead=multi_lead, sibling_titles=sibling_titles):
+                return render_resume(
+                    c.get("resume") or {}, company=company, title=title,
+                    out_dir=args.output_root, multi_lead=multi_lead, sibling_titles=sibling_titles,
+                )
+
+            content, resume_path, fit_warnings, fit_calls = fit_resume_to_pages(
+                content, _render(content), rerender=_render, model=args.model
             )
+            warnings = [*warnings, *fit_warnings]
+            generate_calls += fit_calls
             cover_letter_path = render_cover_letter(
                 content.get("cover_letter") or {}, company=company, title=title,
                 out_dir=args.output_root, multi_lead=multi_lead, sibling_titles=sibling_titles,

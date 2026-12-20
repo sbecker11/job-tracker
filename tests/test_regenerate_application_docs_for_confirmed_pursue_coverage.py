@@ -133,6 +133,8 @@ def fakes(tmp_path, root, monkeypatch):
     monkeypatch.setattr(regen, "DEFAULT_DB_PATH", tmp_path / "default-leads.db")
     monkeypatch.setattr(regen, "_generate_content", f.generate)
     monkeypatch.setattr(regen, "check_and_repair_content", f.check_and_repair)
+    monkeypatch.setattr(regen, "content_is_empty", lambda content: False)
+    monkeypatch.setattr(regen, "fit_resume_to_pages", lambda content, path, **kw: (content, path, [], []))
     monkeypatch.setattr(regen, "render_resume", f.render_resume)
     monkeypatch.setattr(regen, "render_cover_letter", f.render_cover_letter)
     return f

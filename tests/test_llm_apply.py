@@ -1029,3 +1029,53 @@ def test_generate_package_keeps_original_and_warns_when_trim_drops_an_employer(t
     )
     assert len(result.warnings) == 1 and "third page" in result.warnings[0]
     assert "ClipFile" in "\n".join(p.text for p in Document(result.resume_path).paragraphs)
+
+
+def test_docx_page_count_is_none_without_libreoffice(tmp_path):
+    path = llm_apply.render_resume(_CLEAN_CONTENT["resume"], company="Acme", title="Engineer", out_dir=tmp_path)
+    assert llm_apply.docx_page_count(path) is None
+    assert llm_apply.docx_page_count(tmp_path / "missing.docx") is None
+
+
+def test_generate_package_trims_until_the_resume_renders_on_two_pages(tmp_path, monkeypatch):
+    pages = iter([3, 3, 2])
+    monkeypatch.setattr(llm_apply, "docx_page_count", lambda path: next(pages))
+    client = _FakeClient(responses=[
+        (_EVAL_PAYLOAD_PURSUE, 1000, 200),
+        (json.dumps(_long_content(300)), 1500, 1500),
+        (json.dumps(_long_content(250)), 500, 400),
+        (json.dumps(_long_content(200)), 500, 300),
+    ])
+    result = llm_apply.generate_package(
+        "JD text", company="Acme", title="Engineer", model="claude-haiku-4-5", client=client, output_root=tmp_path
+    )
+    assert len(client.calls) == 4  # evaluate, generate, two trims
+    assert result.warnings == []
+    assert result.generate_metrics.output_tokens == 1500 + 400 + 300
+    text = "\n".join(p.text for p in Document(result.resume_path).paragraphs)
+    assert text.count("word") == 200  # the second trim is what is on disk
+
+
+def test_generate_package_warns_when_the_resume_stays_over_two_pages(tmp_path, monkeypatch):
+    monkeypatch.setattr(llm_apply, "docx_page_count", lambda path: 3)
+    client = _FakeClient(responses=[
+        (_EVAL_PAYLOAD_PURSUE, 1000, 200),
+        (json.dumps(_long_content(300)), 1500, 1500),
+        (json.dumps(_long_content(300)), 500, 400),  # trim call that does not shorten it
+    ])
+    result = llm_apply.generate_package(
+        "JD text", company="Acme", title="Engineer", model="claude-haiku-4-5", client=client, output_root=tmp_path
+    )
+    assert len(client.calls) == 3
+    assert result.warnings == ["résumé renders to 3 pages, the limit is 2 — trim before sending"]
+
+
+def test_generate_package_writes_nothing_when_the_generator_returns_no_content(tmp_path):
+    empty = {"resume": {"experience": []}, "cover_letter": {"paragraphs": []}}
+    client = _FakeClient(responses=[(_EVAL_PAYLOAD_PURSUE, 1000, 200), (json.dumps(empty), 1500, 20)])
+    result = llm_apply.generate_package(
+        "JD text", company="Acme", title="Engineer", model="claude-haiku-4-5", client=client, output_root=tmp_path
+    )
+    assert result.resume_path is None and result.cover_letter_path is None
+    assert len(result.warnings) == 1 and "nothing was written" in result.warnings[0]
+    assert not list(tmp_path.rglob("Shawn_Becker_Resume_*.docx"))
