@@ -115,7 +115,7 @@ def test_draft_evan_is_screen_first_not_jd_gate():
     assert draft.recruiter_name.startswith("Evan")
     assert "messaging/thread/" in draft.thread_url
     assert "latest résumé" in draft.body.lower()
-    assert "paste the job description" not in draft.body.lower()
+    assert "complete job description" not in draft.body.lower()
     assert "before I send a résumé" not in draft.body
     assert "C2C" in draft.body
     assert "rate" not in draft.body.lower()
@@ -131,7 +131,7 @@ def test_draft_madhvendra_skips_jd_and_remote_asks():
     assert gaps.needs_end_client is True
     draft = draft_qualifying_reply(MADHVENDRA)
     assert "LLM Data Engineer" in draft.body
-    assert "paste the job description" not in draft.body.lower()
+    assert "complete job description" not in draft.body.lower()
     assert "C2C" in draft.body
     assert draft.body.strip().endswith("Best, Shawn\nshawn.becker@spexture.com")
     assert draft.gaps.screen_first is False
@@ -183,7 +183,7 @@ def test_draft_rahman_brief_conversation_offers_a_call():
     )
     assert draft.gaps.screen_first is True
     assert "call" in draft.body.lower()
-    assert "paste the job description" not in draft.body.lower()
+    assert "complete job description" not in draft.body.lower()
 
 
 def test_interested_only_pitch_is_not_screen_first():
@@ -200,7 +200,7 @@ def test_draft_confidential_chat_is_screen_first():
     draft = draft_qualifying_reply(STEPHEN_CALL_THEN_JD, subject="AI Engineer Salt Lake City")
     assert "latest résumé" in draft.body.lower()
     assert "Who is the end client" not in draft.body
-    assert "paste the job description" not in draft.body.lower()
+    assert "complete job description" not in draft.body.lower()
     assert draft.body.strip().endswith("Best, Shawn\nshawn.becker@spexture.com")
 
 
@@ -354,3 +354,18 @@ def test_c2c_only_mention_still_asks_about_engagement():
     assert detect_pitch_gaps(pitch).needs_engagement
     assert not detect_pitch_gaps(pitch.replace("on C2C", "on W2 or C2C")).needs_engagement
     assert not detect_pitch_gaps(pitch, thread_replies="It's C2C only, sorry.").needs_engagement
+
+
+def test_thin_pitch_asks_for_the_complete_job_description():
+    pitch = (
+        "Hi Shawn,\n\nI have an opening for a Senior Data Engineer with one of our clients. "
+        "Are you interested? Please let me know.\n\nThanks,\nPat Lee"
+    )
+    draft = draft_qualifying_reply(pitch, subject="Senior Data Engineer")
+    assert draft.gaps.needs_jd is True
+    assert draft.gaps.screen_first is False
+    assert (
+        "- Could you send me the complete job description, so I can tailor my résumé to the role?"
+        in draft.body
+    )
+    assert "LinkedIn attachments" not in draft.body

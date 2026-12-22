@@ -541,7 +541,7 @@ def draft_qualifying_reply(
         asks: list[str] = []
         if gaps.needs_jd:
             asks.append(
-                "Could you paste the job description into the thread (LinkedIn attachments don't always come through on my side)?"
+                "Could you send me the complete job description, so I can tailor my résumé to the role?"
             )
         if gaps.needs_end_client:
             asks.append("Who is the end client / hiring company?")
