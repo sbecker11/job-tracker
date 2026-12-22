@@ -250,6 +250,15 @@ skills:
     weight: 2
   - keyword: "selenium"
     weight: 2
+  # Stated by Shawn 2026-12-22 (~/CLAUDE.md §9): FHIR at SeniorLink, DataDog
+  # at Warner Bros. Games and Fannie Mae, UML diagrams across his projects.
+  # datadog moved here from generic_tech_vocabulary to avoid double-counting.
+  - keyword: "\\bfhir\\b"
+    weight: 2
+  - keyword: "datadog"
+    weight: 2
+  - keyword: "\\buml\\b"
+    weight: 1
 
   # Mid / recent-past engagements (weight 2)
   - keyword: "pyspark"
@@ -413,7 +422,6 @@ generic_tech_vocabulary:
   - keyword: "\\bansible\\b"
   - keyword: "prometheus"
   - keyword: "grafana"
-  - keyword: "datadog"
   - keyword: "new relic"
   - keyword: "splunk"
   # Data / ML / big data
