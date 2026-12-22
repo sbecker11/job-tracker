@@ -1363,8 +1363,10 @@ def build_clarify_queue(
     from job_tracker.pipeline.decline import (
         decline_reason,
         draft_post_decline_reply,
+        is_closing_courtesy,
         terms_changed,
     )
+    from job_tracker.pipeline.reply_intent import newest_message_text
 
     for r in conn.execute(
         """
@@ -1396,6 +1398,8 @@ def build_clarify_queue(
             label = f"Other: {r['decline_note'].strip()}"
         body = unanswered["body_text"] or ""
         changed = terms_changed(code, f"{unanswered['summary'] or ''}\n{body}")
+        if not changed and is_closing_courtesy(newest_message_text(body)):
+            continue  # a sign-off needs no answer; the lead stays closed
         recruiter, email, phone, email_is_li_relay = _recruiter_contact(conn, key)
         thread = _thread_url_for_lead(convs, conn, key)
         channel = _card_channel(

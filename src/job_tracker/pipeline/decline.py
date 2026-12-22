@@ -155,6 +155,38 @@ def terms_changed(code: str, reply_text: str) -> bool:
     return bool(reason.terms_changed_re.search(reply_text or ""))
 
 
+# A reply after a decline that only signs off ("All good, thanks for the
+# honesty. Have a great day!") needs no answer, so it gets no card
+# (2026-12-21: such a reply sat in "Recruiter waiting for my reply" for 11
+# days). Deliberately narrow: short, says a courtesy, asks nothing and brings
+# nothing new. Anything else still surfaces.
+_COURTESY_MAX_CHARS = 200
+_COURTESY_RE = re.compile(
+    r"(?i)\b(?:all good|no worries|no problem|not a problem|understood|understand|got it|"
+    r"sounds good|fair enough|ok(?:ay)?|thanks?(?: you)?|appreciate|"
+    r"have a (?:great|good|nice|wonderful) (?:day|one|week|weekend|evening)|"
+    r"best of luck|good luck|take care|all the best|best wishes|"
+    r"keep you in mind|stay in touch|keep in touch)\b"
+)
+_COURTESY_BLOCK_RE = re.compile(
+    r"(?i)\?|\$|\bhttps?://|\b(?:however|but|another|other (?:role|position|opening)|new (?:role|position|opening)|"
+    r"opening|opportunit|position|requirement|client|rate|salary|remote|hybrid|onsite|on-site|w-?2|c2c|1099|"
+    r"call|chat|talk|speak|schedule|available|availability|resume|résumé|cv|interested|reconsider|"
+    r"send|share|refer|referral|know (?:anyone|someone))\b"
+)
+
+
+def is_closing_courtesy(reply_text: str) -> bool:
+    """True when a post-decline reply is only a polite sign-off: nothing to
+    answer and nothing that could change the decision."""
+    text = " ".join((reply_text or "").split())
+    if not text or len(text) > _COURTESY_MAX_CHARS:
+        return False
+    if _COURTESY_BLOCK_RE.search(text):
+        return False
+    return bool(_COURTESY_RE.search(text))
+
+
 # Dealbreakers a short recruiter pitch can settle on its own (REQUIREMENTS
 # CARD-9). The stack ones (Go, Django, .NET, ...) depend on how central the
 # stack is, which a pitch is too thin to show, so they wait for the full JD

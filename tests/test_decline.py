@@ -14,6 +14,7 @@ from job_tracker.pipeline.decline import (
     DECLINE_REASONS,
     draft_decline_letter,
     first_name,
+    is_closing_courtesy,
     record_decline,
     terms_changed,
 )
@@ -282,3 +283,62 @@ def test_cli_declines_unmatched_pitch_for_commute(tmp_path: Path):
     assert resolved["resolved_job_key"] == row["normalized_key"]
     assert conn.execute("SELECT COUNT(*) FROM job_conversations WHERE message_id LIKE 'decline:%'").fetchone()[0] == 0
     conn.close()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "All good, thanks for the honesty. Have a great day!",
+        "No worries, understood. Take care.",
+        "Thank you, Shawn. Best of luck!",
+        "Got it — I'll keep you in mind.",
+    ],
+)
+def test_closing_courtesy_is_recognized(text):
+    assert is_closing_courtesy(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "Thanks. Would you be open to a different role?",
+        "Understood, but the client can raise the rate.",
+        "No worries. I have another opening that is fully remote.",
+        "Thanks, can we schedule a quick call anyway",
+        "Thanks! " + "The team was impressed by your background. " * 6,
+        "Here is the full description you asked for.",
+    ],
+)
+def test_reply_with_substance_is_not_a_closing_courtesy(text):
+    assert is_closing_courtesy(text) is False
+
+
+def test_closing_courtesy_after_decline_gets_no_card(tmp_path: Path):
+    conn = connect(tmp_path / "leads.db")
+    key = _lead(conn)
+    record_decline(
+        conn, key, code="not_qualified", letter="Hi Ed, no thanks", channel="linkedin",
+        when=(NOW - timedelta(days=5)).isoformat(),
+    )
+    add_job_conversation(
+        conn,
+        JobConversation(
+            job_key=key,
+            message_id="imap:<signoff@li>",
+            channel="linkedin",
+            direction="inbound",
+            summary="Message replied: Data Engineer",
+            occurred_at=(NOW - timedelta(days=2)).isoformat(),
+            body_text=(
+                "Message replied: Data Engineer\r\nInMail: You have a new message\r\n\r\n"
+                "        Ed Recruiter\r\n\r\n      Reply\r\n"
+                "      https://www.linkedin.com/messaging/thread/2-abc==/\r\n\r\n"
+                "All good, thanks for the honesty. Have a great day!"
+            ),
+        ),
+    )
+    workflow = _payload(conn, tmp_path)
+    conn.close()
+
+    assert not [i for i in workflow["stages"]["clarify"] if i.get("normalizedKey") == key]
