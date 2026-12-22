@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from job_tracker.pipeline.jd_review_summary import attach_jd_review
 from job_tracker.pipeline.lead_card_cache import _age_days, build_one_lead_card, iter_active_cards
 from job_tracker.pipeline.pending_workflow import (
     _attach_duplicate_count,
@@ -101,6 +102,7 @@ def _finish(item: dict, conn) -> dict:
     item["followupOptions"] = followup_options(conn, item)
     item["replyPlan"] = reply_plan(item)
     _attach_senders(item, conn, reply_plan)
+    attach_jd_review(item, conn)
     if item.get("stage") == "wait_schedule":
         from job_tracker.pipeline.llm_reply import apply_llm_drafts
 

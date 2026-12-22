@@ -1,6 +1,7 @@
 import type { LeadSender } from './components/ManageLeadStatus'
 import { leadAnchorId, type ReplyPlan } from './lib/links'
 import type {
+  JdReview,
   FollowupOption,
   ArchivedLead,
   Channel,
@@ -142,6 +143,7 @@ export interface ContactPriorityItem {
   replyPlan?: ReplyPlan
   /** The lead's contacts for Manage lead's sender chooser, newest writer first (CARD-14). */
   senders?: LeadSender[]
+  jdReview?: JdReview | null
   postDecline?: boolean
   declineReasonLabel?: string
   termsChanged?: boolean
@@ -342,6 +344,7 @@ function todayFields(
   | 'resolvedVia'
   | 'replyPlan'
   | 'senders'
+  | 'jdReview'
   | 'packageReady'
   | 'packageSent'
 > {
@@ -366,6 +369,7 @@ function todayFields(
     resolvedVia: src.resolvedVia,
     replyPlan: src.replyPlan,
     senders: src.senders,
+    jdReview: src.jdReview,
     packageReady: src.packageReady,
     packageSent: src.packageSent,
   }

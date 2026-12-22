@@ -60,6 +60,21 @@ export interface TodayFields {
   replyPlan?: ReplyPlan
   /** The lead's contacts for Manage lead's sender chooser (CARD-14). */
   senders?: LeadSender[]
+  /** Short JD-review summary shown above Take action (CARD-22). */
+  jdReview?: JdReview | null
+}
+
+/** pipeline/jd_review_summary.py: "llm" = full review, "rules" = rule-based score only, "none" = no usable JD. */
+export interface JdReview {
+  source: 'llm' | 'rules' | 'none'
+  verdict?: string
+  matchPct?: number
+  ruleMatchPct?: number
+  summary?: string
+  concerns?: { check: string; status: string }[]
+  gaps?: string[]
+  moreGaps?: number
+  reviewedAt?: string
 }
 
 /** One "no thank you" reason (job_tracker.pipeline.decline.DECLINE_REASONS). */

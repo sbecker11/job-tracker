@@ -158,6 +158,7 @@ export function ConversationThread({ thread, compose, cardDraft, onChanged, save
           normalizedKey={thread.normalizedKey}
           currentStatus={thread.status}
           inThread
+          jdReview={compose.jdReview}
           onApplied={onChanged}
           message={{
             plan,

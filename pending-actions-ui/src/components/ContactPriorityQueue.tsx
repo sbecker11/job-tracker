@@ -742,6 +742,7 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
                     onCancel={() => setLeadPanel(null)}
                     message={messageTarget(item)}
                     senders={item.senders}
+                    jdReview={item.jdReview}
                     packageSentHref={packageSentHref(item)}
                     onPackageSent={() => onLeadActioned?.(item.id, item.stage === 'send_resume')}
                     packageFolder={item.packageReady ? item.folderPath : undefined}

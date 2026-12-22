@@ -1,8 +1,9 @@
 import { useContext, useState } from 'react'
-import type { FollowupOption } from '../types'
+import type { FollowupOption, JdReview } from '../types'
 import { DeclineReasonsContext } from '../lib/declineReasons'
 import { printLeadCard } from '../lib/printLeadCard'
 import { addressName, GREETING_LINE_RE, greetingLineFor } from '../lib/greeting'
+import { JdReviewSummary } from './JdReviewSummary'
 import { MessageActions } from './MessageActions'
 import {
   callUrl,
@@ -174,6 +175,7 @@ export function ManageLeadForm({
   decline,
   initialStatus,
   senders,
+  jdReview,
   packageSentHref,
   onPackageSent,
   packageFolder,
@@ -198,6 +200,8 @@ export function ManageLeadForm({
   initialStatus?: string
   /** The lead's contacts, newest writer first (CARD-14). */
   senders?: LeadSender[]
+  /** What the stored JD review says, shown above Take action (CARD-22). */
+  jdReview?: JdReview | null
 }) {
   const reasons = useContext(DeclineReasonsContext)
   const [senderId, setSenderId] = useState<number | null>(senders?.[0]?.id ?? null)
@@ -384,6 +388,7 @@ export function ManageLeadForm({
       )}
 
       <section className="manage-lead-section">
+        <JdReviewSummary review={jdReview} />
         <div className="lead-panel-fields">
           <label className="manage-lead-field manage-lead-action">
             <span>Take action:</span>

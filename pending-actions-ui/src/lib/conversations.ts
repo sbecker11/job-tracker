@@ -4,6 +4,7 @@
  * channel a thread is on, or how to reply. */
 
 import type { ReplyPlan } from './links'
+import type { JdReview } from '../types'
 import { matchesSearch, type GlobalSearchResult } from '../priorityQueue'
 
 export interface ThreadSummary {
@@ -48,6 +49,8 @@ export interface ThreadCompose {
   draft?: string
   /** The recruiter's newest message, for the quality check. */
   theirMessage?: string
+  /** Short JD-review summary shown above Take action (CARD-22). */
+  jdReview?: JdReview | null
 }
 
 export interface OpenThread {

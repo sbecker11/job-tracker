@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from job_tracker.pipeline.jd_review_summary import jd_review_summary
 from job_tracker.pipeline.pending_workflow import (
     _card_channel,
     _gmail_api_id_for_conversations,
@@ -218,6 +219,7 @@ def thread_compose(conn: sqlite3.Connection, job_key: str) -> dict:
         "replyPlan": reply_plan(item),
         "draft": f"{greeting_line(recruiter)}\n\n\n\n{SIGNATURE}",
         "theirMessage": their_message,
+        "jdReview": jd_review_summary(conn, job_key),
     }
 
 

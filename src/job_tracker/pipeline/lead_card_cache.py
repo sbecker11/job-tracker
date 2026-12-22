@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from job_tracker.pipeline.decline import decline_greeting
+from job_tracker.pipeline.jd_review_summary import attach_jd_review
 from job_tracker.pipeline.pending_workflow import (
     TIER_DECLINE,
     TIER_REPLY,
@@ -231,6 +232,7 @@ def build_one_lead_card(conn, job_key: str, *, now: datetime | None = None) -> d
     item["followupOptions"] = followup_options(conn, item)
     item["replyPlan"] = reply_plan(item)
     _attach_senders(item, conn, reply_plan)
+    attach_jd_review(item, conn)
     next_action = _next_action_clarify(
         channel=item["replyPlan"]["channel"],
         recruiter_name=item.get("recruiterName") or "",

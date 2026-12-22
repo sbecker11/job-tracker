@@ -2848,11 +2848,13 @@ def build_workflow_payload(
                 waiting_days=int(item.get("waitingDays") or 0),
             )
             item["followupOptions"] = followup_options(conn, item)
+    from job_tracker.pipeline.jd_review_summary import attach_jd_review
     from job_tracker.pipeline.reply_plan import reply_plan
 
     for item in status_items:
         item["replyPlan"] = reply_plan(item)
         _attach_senders(item, conn, reply_plan)
+        attach_jd_review(item, conn)
         if (
             item.get("stage") == "clarify"
             and not item.get("postDecline")

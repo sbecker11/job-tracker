@@ -2033,3 +2033,48 @@ th.num {
   color: #f5d0a0;
   font-size: 0.85rem;
 }
+
+/* CARD-22: JD-review summary above Manage lead's "Take action". */
+.jd-review-summary {
+  margin: 0 0 0.6rem;
+  padding: 0.45rem 0.6rem;
+  border-left: 3px solid var(--border, #2c313a);
+  background: rgba(127, 127, 127, 0.08);
+  border-radius: 4px;
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+.jd-review-summary p {
+  margin: 0;
+}
+
+.jd-review-summary p + p {
+  margin-top: 0.2rem;
+}
+
+.jd-review-title,
+.jd-review-label {
+  font-weight: 600;
+}
+
+.jd-review-muted {
+  color: var(--muted, #8a8f98);
+}
+
+.jd-review-verdict {
+  font-weight: 600;
+}
+
+.jd-review-verdict.pursue {
+  color: var(--ok);
+}
+
+.jd-review-verdict.review {
+  color: var(--warn);
+}
+
+.jd-review-verdict.pass,
+.jd-review-fail {
+  color: var(--danger);
+}
