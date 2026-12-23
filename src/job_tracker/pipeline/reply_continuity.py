@@ -10,6 +10,7 @@ link (+ LinkedIn thread URL when present in the body).
 from __future__ import annotations
 
 import re
+import zlib
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from urllib.parse import urlencode
@@ -367,6 +368,16 @@ def _live_gmail_helpers() -> tuple[Callable[[str, int], list[str]], Callable[[st
 # How long an answer that found no LinkedIn thread link is trusted before
 # Gmail is asked again. A new inbound message on the lead ends it sooner.
 UNRESOLVED_RETRY_HOURS = 24
+# Each card waits up to this much longer, by a fixed amount worked out from its
+# key. Answers stored by one rebuild then come due a few at a time, not all in
+# the same rebuild a day later.
+UNRESOLVED_RETRY_SPREAD_HOURS = 6
+
+
+def _retry_after(cache_key: str) -> timedelta:
+    """How long an answer with a link missing is trusted for this card."""
+    spread = zlib.crc32(cache_key.encode()) % (UNRESOLVED_RETRY_SPREAD_HOURS * 3600)
+    return timedelta(hours=UNRESOLVED_RETRY_HOURS, seconds=spread)
 
 
 def _stored_resolution(conn, cache_key: str, job_key: str) -> dict[str, str] | None:
@@ -377,7 +388,7 @@ def _stored_resolution(conn, cache_key: str, job_key: str) -> dict[str, str] | N
     each card with no reply link: about 275 calls and 32 of the rebuild's 45
     seconds, every 3 minutes (measured 2026-12-22). An answer that found both
     links is kept for good. One that did not is kept for
-    ``UNRESOLVED_RETRY_HOURS``, or until the lead gets a newer inbound message
+    ``_retry_after`` (24 to 30 hours, fixed per card), or until the lead gets a newer inbound message
     (the one thing that can change the answer). Any database problem means
     "no stored answer", so the search still runs.
     """
@@ -394,7 +405,7 @@ def _stored_resolution(conn, cache_key: str, job_key: str) -> dict[str, str] | N
         gmail_url, thread_url, message_id, resolved_at = row
         if not (gmail_url and thread_url):
             then = _parse_iso(resolved_at)
-            if then is None or datetime.now(timezone.utc) - then > timedelta(hours=UNRESOLVED_RETRY_HOURS):
+            if then is None or datetime.now(timezone.utc) - then > _retry_after(cache_key):
                 return None
             if job_key:
                 newest = conn.execute(

@@ -409,7 +409,7 @@ def test_nothing_found_is_remembered_then_searched_again_after_the_retry_time(le
     rc.enrich_item_reply_links(_card(key), conn=conn, search_gmail=search, fetch_body=_thread_body)
     assert len(calls) == searched_once  # still fresh: not asked again
 
-    _age_stored_answers(conn, hours=rc.UNRESOLVED_RETRY_HOURS + 1)
+    _age_stored_answers(conn, hours=rc.UNRESOLVED_RETRY_HOURS + rc.UNRESOLVED_RETRY_SPREAD_HOURS + 1)
     rc.enrich_item_reply_links(_card(key), conn=conn, search_gmail=search, fetch_body=_thread_body)
     assert len(calls) > searched_once
 
@@ -440,3 +440,13 @@ def test_a_card_with_no_lead_key_uses_the_retry_time_alone(lead_with_inbound):
     rc.enrich_item_reply_links(dict(_CARD), conn=conn, search_gmail=search, fetch_body=_thread_body)
 
     assert searched_once >= 1 and len(calls) == searched_once
+
+
+def test_retry_times_are_spread_so_cards_do_not_all_come_due_together():
+    waits = {rc._retry_after(f"pat|acme|role {n}") for n in range(50)}
+    low = timedelta(hours=rc.UNRESOLVED_RETRY_HOURS)
+    high = low + timedelta(hours=rc.UNRESOLVED_RETRY_SPREAD_HOURS)
+
+    assert len(waits) > 40
+    assert all(low <= wait < high for wait in waits)
+    assert rc._retry_after("pat|acme|role 1") == rc._retry_after("pat|acme|role 1")
