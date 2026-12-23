@@ -664,6 +664,34 @@ def set_llm_cache(conn: sqlite3.Connection, message_id: str, model: str, items: 
     conn.commit()
 
 
+def get_reply_link_cache(conn: sqlite3.Connection, cache_key: str) -> sqlite3.Row | None:
+    """The stored answer of reply_continuity's Gmail search for one card
+    (`gmail_url`, `thread_url`, `message_id`, `resolved_at`), or None when
+    there is none. Whether it is still trusted is reply_continuity's call."""
+    return conn.execute(
+        "SELECT gmail_url, thread_url, message_id, resolved_at FROM reply_link_cache WHERE cache_key = ?",
+        (cache_key,),
+    ).fetchone()
+
+
+def set_reply_link_cache(
+    conn: sqlite3.Connection, cache_key: str, *, gmail_url: str, thread_url: str, message_id: str
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO reply_link_cache (cache_key, gmail_url, thread_url, message_id, resolved_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+            gmail_url = excluded.gmail_url,
+            thread_url = excluded.thread_url,
+            message_id = excluded.message_id,
+            resolved_at = excluded.resolved_at
+        """,
+        (cache_key, gmail_url, thread_url, message_id, utc_now_iso()),
+    )
+    conn.commit()
+
+
 def list_leads(
     conn: sqlite3.Connection,
     *,
@@ -2057,13 +2085,18 @@ def list_job_conversations(conn: sqlite3.Connection, job_key: str) -> list[sqlit
     )
 
 
-def latest_conversation_at(conn: sqlite3.Connection, job_key: str) -> str | None:
+def latest_conversation_at(
+    conn: sqlite3.Connection, job_key: str, *, direction: str | None = None
+) -> str | None:
     """Most recent `occurred_at` for a job — the basis for UC-6 follow-up
-    nudges ("this job has gone quiet since <date>")."""
-    row = conn.execute(
-        "SELECT MAX(occurred_at) AS latest FROM job_conversations WHERE job_key = ?",
-        (job_key,),
-    ).fetchone()
+    nudges ("this job has gone quiet since <date>"). `direction` ("inbound" /
+    "outbound") limits it to messages going that way."""
+    sql = "SELECT MAX(occurred_at) AS latest FROM job_conversations WHERE job_key = ?"
+    params: tuple[str, ...] = (job_key,)
+    if direction:
+        sql += " AND direction = ?"
+        params += (direction,)
+    row = conn.execute(sql, params).fetchone()
     return row["latest"] if row else None
 
 

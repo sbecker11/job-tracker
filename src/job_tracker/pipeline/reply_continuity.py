@@ -15,9 +15,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from urllib.parse import urlencode
 
-from job_tracker.pipeline.models import utc_now_iso
 from job_tracker.pipeline.qualifying_reply import extract_linkedin_thread_url
-from job_tracker.pipeline.store import _parse_iso
+from job_tracker.pipeline.store import (
+    _parse_iso,
+    get_reply_link_cache,
+    latest_conversation_at,
+    set_reply_link_cache,
+)
 
 RECRUITING_GMAIL_USER = "shawnbecker.recruiting@gmail.com"
 _GMAIL_API_ID_RE = re.compile(r"^[0-9a-f]{10,}$", re.I)
@@ -387,19 +391,15 @@ def _stored_resolution(conn, cache_key: str, job_key: str) -> dict[str, str] | N
     Every rebuild of the Pending Actions page used to search Gmail again for
     each card with no reply link: about 275 calls and 32 of the rebuild's 45
     seconds, every 3 minutes (measured 2026-12-22). An answer that found both
-    links is kept for good. One that did not is kept for
-    ``_retry_after`` (24 to 30 hours, fixed per card), or until the lead gets a newer inbound message
+    links is kept for good. One that did not is kept for ``_retry_after`` (24 to
+    30 hours, fixed per card), or until the lead gets a newer inbound message
     (the one thing that can change the answer). Any database problem means
     "no stored answer", so the search still runs.
     """
     if conn is None:
         return None
     try:
-        row = conn.execute(
-            "SELECT gmail_url, thread_url, message_id, resolved_at "
-            "FROM reply_link_cache WHERE cache_key = ?",
-            (cache_key,),
-        ).fetchone()
+        row = get_reply_link_cache(conn, cache_key)
         if row is None:
             return None
         gmail_url, thread_url, message_id, resolved_at = row
@@ -408,12 +408,7 @@ def _stored_resolution(conn, cache_key: str, job_key: str) -> dict[str, str] | N
             if then is None or datetime.now(timezone.utc) - then > _retry_after(cache_key):
                 return None
             if job_key:
-                newest = conn.execute(
-                    "SELECT MAX(occurred_at) FROM job_conversations "
-                    "WHERE job_key = ? AND direction = 'inbound'",
-                    (job_key,),
-                ).fetchone()[0]
-                newest_at = _parse_iso(newest)
+                newest_at = _parse_iso(latest_conversation_at(conn, job_key, direction="inbound"))
                 if newest_at and newest_at > then:
                     return None
     except Exception:
@@ -426,19 +421,13 @@ def _store_resolution(conn, cache_key: str, resolved: dict[str, str]) -> None:
     if conn is None:
         return
     try:
-        conn.execute(
-            "INSERT OR REPLACE INTO reply_link_cache "
-            "(cache_key, gmail_url, thread_url, message_id, resolved_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (
-                cache_key,
-                resolved.get("gmailUrl") or "",
-                resolved.get("threadUrl") or "",
-                resolved.get("messageId") or "",
-                utc_now_iso(),
-            ),
+        set_reply_link_cache(
+            conn,
+            cache_key,
+            gmail_url=resolved.get("gmailUrl") or "",
+            thread_url=resolved.get("threadUrl") or "",
+            message_id=resolved.get("messageId") or "",
         )
-        conn.commit()
     except Exception:
         pass
 
