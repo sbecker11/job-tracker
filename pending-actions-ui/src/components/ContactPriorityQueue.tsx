@@ -246,7 +246,7 @@ interface Props {
 }
 
 const NO_DECLINE_REASONS: DeclineReason[] = []
-/** Statuses that take a lead off the action list, so Apply hides its row at once. */
+/** Statuses that take a lead off the action list, so Save hides its row at once. */
 const CLOSING_STATUSES = new Set(CLOSED_STATUSES)
 
 function reopenUrl(item: ContactPriorityItem): string | null {

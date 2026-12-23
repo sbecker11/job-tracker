@@ -70,7 +70,7 @@ const RECORD_STATUSES = [
 ]
 /** Off-ramps that Reopen can undo; New / Pursued / Package generated are
  * pipeline-owned and not offered in the menu. These are also the statuses
- * that take a lead off the action list (the queue hides the row on Apply). */
+ * that take a lead off the action list (the queue hides the row on Save). */
 export const CLOSED_STATUSES = ['skipped', 'rejected', 'deleted', 'unavailable', 'hired']
 
 function statusLabel(value: string): string {
@@ -98,7 +98,7 @@ interface Props {
    * current status (e.g. Archived/Duplicates-skipped rows) — purely a UX
    * nicety, not required for the action itself. */
   currentStatus?: string
-  /** Called when Apply is clicked (the helper app does the actual write), with the status applied. */
+  /** Called when Save is clicked (the helper app does the actual write), with the status applied. */
   onApplied?: (status?: string) => void
   /** Called after Cancel resets the form; the caller closes it. */
   onCancel?: () => void
@@ -485,7 +485,7 @@ export function ManageLeadForm({
           )}
           {!messageMode && !status && (
             <span className="btn disabled" title="Choose a status first">
-              Apply
+              Save
             </span>
           )}
           {!messageMode && status && (
@@ -494,7 +494,7 @@ export function ManageLeadForm({
               href={leadStatusUrl(normalizedKey, recorded(status).status, recorded(status).reason)}
               onClick={markSent('apply', () => onApplied?.(recorded(status).status))}
             >
-              {sent ? (onApplied ? 'Applied ✓' : 'Applied ✓ — Regenerate to see it') : 'Apply'}
+              {sent ? (onApplied ? 'Saved ✓' : 'Saved ✓ — Regenerate to see it') : 'Save'}
             </a>
           )}
           {!messageMode && (

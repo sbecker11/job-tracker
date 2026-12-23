@@ -135,13 +135,13 @@ describe('Manage lead toggle', () => {
     expect(host.innerHTML).toBe('')
   })
 
-  it('opens the form, where Apply stays off until a status is chosen', async () => {
+  it('opens the form, where Save stays off until a status is chosen', async () => {
     const { host } = await mount(<ManageLeadStatus normalizedKey={KEY} />)
     expect(host.querySelector('.manage-lead-form')).toBeNull()
     await click(button(host, 'Manage lead ▾'))
     expect(button(host, 'Manage lead ▲')).toBeTruthy()
     expect(host.querySelector('.lead-panel-title')?.textContent).toBe('Manage Lead')
-    const apply = button(host, 'Apply')
+    const apply = button(host, 'Save')
     expect(apply.tagName).toBe('SPAN')
     expect(apply.className).toContain('disabled')
     expect(apply.title).toBe('Choose a status first')
@@ -154,14 +154,14 @@ describe('Manage lead toggle', () => {
     const { host } = await mount(<ManageLeadStatus normalizedKey={KEY} onApplied={onApplied} />)
     await click(button(host, 'Manage lead ▾'))
     await choose(actionSelect(host), 'applied')
-    const apply = button(host, 'Apply')
+    const apply = button(host, 'Save')
     expect(apply.tagName).toBe('A')
     expect(scheme(apply)).toBe('leadstatus:')
     expect(Object.fromEntries(params(apply))).toEqual({ key: KEY, status: 'applied' })
     await click(apply)
     expect(onApplied).toHaveBeenCalledTimes(1)
     expect(onApplied).toHaveBeenCalledWith('applied')
-    const done = button(host, 'Applied ✓')
+    const done = button(host, 'Saved ✓')
     expect(done.className).toContain('muted')
   })
 
@@ -173,7 +173,7 @@ describe('Manage lead toggle', () => {
     const { host } = await mount(<ManageLeadStatus normalizedKey={KEY} onApplied={onApplied} />)
     await click(button(host, 'Manage lead ▾'))
     await choose(actionSelect(host), value)
-    const apply = button(host, 'Apply')
+    const apply = button(host, 'Save')
     expect(Object.fromEntries(params(apply))).toEqual({ key: KEY, status: 'skipped', reason })
     await click(apply)
     expect(onApplied).toHaveBeenCalledWith('skipped')
@@ -183,10 +183,10 @@ describe('Manage lead toggle', () => {
     const { host } = await mount(<ManageLeadStatus normalizedKey={KEY} />)
     await click(button(host, 'Manage lead ▾'))
     await choose(actionSelect(host), 'interviewing')
-    await click(button(host, 'Apply'))
-    expect(button(host, 'Applied ✓ — Regenerate to see it')).toBeTruthy()
+    await click(button(host, 'Save'))
+    expect(button(host, 'Saved ✓ — Regenerate to see it')).toBeTruthy()
     await choose(actionSelect(host), 'rejected')
-    expect(params(button(host, 'Apply')).get('status')).toBe('rejected')
+    expect(params(button(host, 'Save')).get('status')).toBe('rejected')
   })
 
   it('Cancel closes the form', async () => {
@@ -207,7 +207,7 @@ describe('Manage lead toggle', () => {
     expect(select.querySelector('option[value="skipped"]')).toBeNull()
     expect(select.querySelector('optgroup[label="Send a message"]')).toBeNull()
     await choose(select, 'reopened')
-    expect(params(button(host, 'Apply')).get('status')).toBe('reopened')
+    expect(params(button(host, 'Save')).get('status')).toBe('reopened')
   })
 
   it('offers no Reopen on an open lead, and shows a status it has no label for as stored', async () => {
@@ -257,8 +257,8 @@ describe('Manage Lead form: reply', () => {
     expect(received).toHaveLength(1)
     expect(received[0].querySelector('summary')?.textContent).toBe('recruiter')
     expect(received[0].querySelector('pre')?.textContent).toBe(THEIRS)
-    // A message form has its own buttons; Apply and Cancel belong to the plain status change.
-    expect(findButton(host, 'Apply')).toBeUndefined()
+    // A message form has its own buttons; Save and Cancel belong to the plain status change.
+    expect(findButton(host, 'Save')).toBeUndefined()
     expect(findButton(host, 'Cancel')).toBeUndefined()
   })
 
@@ -631,7 +631,7 @@ describe('Manage Lead form: several contacts on one lead', () => {
     await choose(field<HTMLSelectElement>(host, 'Sender/contact:'), '13')
     expect(actionSelect(host).value).toBe('')
     expect(draft(host)).toBeNull()
-    expect(button(host, 'Apply').className).toContain('disabled')
+    expect(button(host, 'Save').className).toContain('disabled')
   })
 
   it('says so when no contact has written yet', async () => {

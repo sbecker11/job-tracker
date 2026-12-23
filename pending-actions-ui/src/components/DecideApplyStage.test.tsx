@@ -277,7 +277,7 @@ describe('DecideApplyStage', () => {
     expect(host.querySelectorAll('.manage-lead')).toHaveLength(2)
   })
 
-  it('opens Manage lead on a row with an Apply link for the chosen status', async () => {
+  it('opens Manage lead on a row with a Save link for the chosen status', async () => {
     const { host } = await mount(<DecideApplyStage data={FULL} />)
     const row = rowFor(host, 'globex::ml engineer')
     await click(button(row, 'Manage lead ▾'))

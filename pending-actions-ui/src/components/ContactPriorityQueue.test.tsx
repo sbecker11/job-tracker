@@ -1045,13 +1045,13 @@ describe('ContactPriorityQueue Manage lead', () => {
     await click(manage(rows(host)[0]))
     const form = panel(rows(host)[0])!
     await choose(form.querySelector<HTMLSelectElement>('.manage-lead-action select')!, status)
-    const apply = button(form, 'Apply')
+    const apply = button(form, 'Save')
     expect(href(apply)).toBe(`leadstatus://set?key=${encodeURIComponent(ACME_KEY)}&status=${status}`)
     await click(apply)
     expect(onLeadActioned).toHaveBeenCalledTimes(1)
     expect(onLeadActioned).toHaveBeenCalledWith(ACME_KEY, hide)
     expect(followed).toEqual([`leadstatus://set?key=${encodeURIComponent(ACME_KEY)}&status=${status}`])
-    expect(findButton(form, 'Applied ✓')).toBeDefined()
+    expect(findButton(form, 'Saved ✓')).toBeDefined()
   })
 
   it('opens a waiting recruiter\'s card on the reply, with their message, and logs exactly what was sent', async () => {
