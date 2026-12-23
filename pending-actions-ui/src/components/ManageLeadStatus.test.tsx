@@ -165,6 +165,20 @@ describe('Manage lead toggle', () => {
     expect(done.className).toContain('muted')
   })
 
+  it.each([
+    ['skipped:no_response', 'Closed - no recruiter response'],
+    ['skipped:not_interested', 'Closed - not interested'],
+  ])('closes a lead with %s as skipped, with that reason', async (value, reason) => {
+    const onApplied = vi.fn()
+    const { host } = await mount(<ManageLeadStatus normalizedKey={KEY} onApplied={onApplied} />)
+    await click(button(host, 'Manage lead ▾'))
+    await choose(actionSelect(host), value)
+    const apply = button(host, 'Apply')
+    expect(Object.fromEntries(params(apply))).toEqual({ key: KEY, status: 'skipped', reason })
+    await click(apply)
+    expect(onApplied).toHaveBeenCalledWith('skipped')
+  })
+
   it('says to regenerate when nobody is listening for the change, and forgets the tick on a new choice', async () => {
     const { host } = await mount(<ManageLeadStatus normalizedKey={KEY} />)
     await click(button(host, 'Manage lead ▾'))
@@ -212,6 +226,8 @@ describe('Manage lead toggle', () => {
       'Unavailable',
       'Hired',
       'Closed - skipped',
+      'Closed - no recruiter response',
+      'Closed - not interested',
       'Deleted',
     ])
     await rerender(<ManageLeadStatus normalizedKey={KEY} currentStatus="on_hold" />)

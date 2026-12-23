@@ -41,6 +41,19 @@ export const LEAD_STATUS_OPTIONS: { value: string; label: string }[] = [
   { value: 'reopened', label: 'Reopened' },
 ]
 
+/** Menu-only choices: each closes the lead as skipped, with its label stored
+ * as the reason in the lead's notes. Not lifecycle statuses of their own. */
+export const CLOSE_REASONS: Record<string, string> = {
+  'skipped:no_response': 'Closed - no recruiter response',
+  'skipped:not_interested': 'Closed - not interested',
+}
+
+/** The status and reason a "Record what happened" choice stores. */
+function recorded(value: string): { status: string; reason: string } {
+  const reason = CLOSE_REASONS[value]
+  return reason ? { status: 'skipped', reason } : { status: value, reason: '' }
+}
+
 const RECORD_STATUSES = [
   'applied',
   'following_up',
@@ -52,6 +65,7 @@ const RECORD_STATUSES = [
   'unavailable',
   'hired',
   'skipped',
+  ...Object.keys(CLOSE_REASONS),
   'deleted',
 ]
 /** Off-ramps that Reopen can undo; New / Pursued / Package generated are
@@ -60,7 +74,7 @@ const RECORD_STATUSES = [
 export const CLOSED_STATUSES = ['skipped', 'rejected', 'deleted', 'unavailable', 'hired']
 
 function statusLabel(value: string): string {
-  return LEAD_STATUS_OPTIONS.find((o) => o.value === value)?.label || value
+  return CLOSE_REASONS[value] || LEAD_STATUS_OPTIONS.find((o) => o.value === value)?.label || value
 }
 
 /** Pseudo-status: log a reply without changing the lead's status. */
@@ -477,8 +491,8 @@ export function ManageLeadForm({
           {!messageMode && status && (
             <a
               className={`btn${sent ? ' muted' : ''}`}
-              href={leadStatusUrl(normalizedKey, status, '')}
-              onClick={markSent('apply', () => onApplied?.(status))}
+              href={leadStatusUrl(normalizedKey, recorded(status).status, recorded(status).reason)}
+              onClick={markSent('apply', () => onApplied?.(recorded(status).status))}
             >
               {sent ? (onApplied ? 'Applied ✓' : 'Applied ✓ — Regenerate to see it') : 'Apply'}
             </a>
