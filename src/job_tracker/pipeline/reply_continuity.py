@@ -10,10 +10,13 @@ link (+ LinkedIn thread URL when present in the body).
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from urllib.parse import urlencode
 
+from job_tracker.pipeline.models import utc_now_iso
 from job_tracker.pipeline.qualifying_reply import extract_linkedin_thread_url
+from job_tracker.pipeline.store import _parse_iso
 
 RECRUITING_GMAIL_USER = "shawnbecker.recruiting@gmail.com"
 _GMAIL_API_ID_RE = re.compile(r"^[0-9a-f]{10,}$", re.I)
@@ -361,6 +364,74 @@ def _live_gmail_helpers() -> tuple[Callable[[str, int], list[str]], Callable[[st
         return None
 
 
+# How long an answer that found no LinkedIn thread link is trusted before
+# Gmail is asked again. A new inbound message on the lead ends it sooner.
+UNRESOLVED_RETRY_HOURS = 24
+
+
+def _stored_resolution(conn, cache_key: str, job_key: str) -> dict[str, str] | None:
+    """The answer a previous rebuild got from Gmail for this card, or None when
+    there is none or it is due for another look.
+
+    Every rebuild of the Pending Actions page used to search Gmail again for
+    each card with no reply link: about 275 calls and 32 of the rebuild's 45
+    seconds, every 3 minutes (measured 2026-12-22). An answer that found both
+    links is kept for good. One that did not is kept for
+    ``UNRESOLVED_RETRY_HOURS``, or until the lead gets a newer inbound message
+    (the one thing that can change the answer). Any database problem means
+    "no stored answer", so the search still runs.
+    """
+    if conn is None:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT gmail_url, thread_url, message_id, resolved_at "
+            "FROM reply_link_cache WHERE cache_key = ?",
+            (cache_key,),
+        ).fetchone()
+        if row is None:
+            return None
+        gmail_url, thread_url, message_id, resolved_at = row
+        if not (gmail_url and thread_url):
+            then = _parse_iso(resolved_at)
+            if then is None or datetime.now(timezone.utc) - then > timedelta(hours=UNRESOLVED_RETRY_HOURS):
+                return None
+            if job_key:
+                newest = conn.execute(
+                    "SELECT MAX(occurred_at) FROM job_conversations "
+                    "WHERE job_key = ? AND direction = 'inbound'",
+                    (job_key,),
+                ).fetchone()[0]
+                newest_at = _parse_iso(newest)
+                if newest_at and newest_at > then:
+                    return None
+    except Exception:
+        return None
+    return {"gmailUrl": gmail_url, "threadUrl": thread_url, "messageId": message_id}
+
+
+def _store_resolution(conn, cache_key: str, resolved: dict[str, str]) -> None:
+    """Remember what Gmail answered (found or not) for ``_stored_resolution``."""
+    if conn is None:
+        return
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO reply_link_cache "
+            "(cache_key, gmail_url, thread_url, message_id, resolved_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                cache_key,
+                resolved.get("gmailUrl") or "",
+                resolved.get("threadUrl") or "",
+                resolved.get("messageId") or "",
+                utc_now_iso(),
+            ),
+        )
+        conn.commit()
+    except Exception:
+        pass
+
+
 def enrich_item_reply_links(
     item: dict[str, Any],
     *,
@@ -381,20 +452,24 @@ def enrich_item_reply_links(
             (item.get("subject") or item.get("title") or "").strip().lower()[:80],
         ]
     )
+    job_key = (item.get("normalizedKey") or "").strip()
     if cache is not None and cache_key in cache:
         resolved = cache[cache_key]
     else:
-        resolved = resolve_reply_continuity(
-            recruiter_name=item.get("recruiterName") or "",
-            company=item.get("company") or "",
-            subject=item.get("subject") or item.get("title") or "",
-            recruiter_email=item.get("recruiterEmail") or "",
-            preferred_message_id=item.get("messageId") or "",
-            existing_gmail_url=item.get("gmailUrl") or "",
-            existing_thread_url=item.get("threadUrl") or "",
-            search_gmail=search_gmail,
-            fetch_body=fetch_body,
-        )
+        resolved = _stored_resolution(conn, cache_key, job_key)
+        if resolved is None:
+            resolved = resolve_reply_continuity(
+                recruiter_name=item.get("recruiterName") or "",
+                company=item.get("company") or "",
+                subject=item.get("subject") or item.get("title") or "",
+                recruiter_email=item.get("recruiterEmail") or "",
+                preferred_message_id=item.get("messageId") or "",
+                existing_gmail_url=item.get("gmailUrl") or "",
+                existing_thread_url=item.get("threadUrl") or "",
+                search_gmail=search_gmail,
+                fetch_body=fetch_body,
+            )
+            _store_resolution(conn, cache_key, resolved)
         if cache is not None:
             cache[cache_key] = resolved
 
@@ -405,7 +480,6 @@ def enrich_item_reply_links(
     if resolved.get("messageId") and not (item.get("messageId") or "").strip():
         item["messageId"] = resolved["messageId"]
 
-    job_key = (item.get("normalizedKey") or "").strip()
     gmail_id = (resolved.get("messageId") or "").strip()
     if conn is not None and job_key and gmail_id:
         try:

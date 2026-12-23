@@ -149,6 +149,20 @@ dealbreakers:
       - "\\bsalt lake city\\b[^.\\n]{0,80}(on-?site|in-office|in office|hybrid)"
       - "\\bSLC\\b[^.\\n]{0,40}(on-?site|in-office|in office|hybrid)"
       - "(on-?site|in-office|in office|hybrid)[^.\\n]{0,40}\\bSLC\\b"
+      # Added 2026-12-22 after "opportunity in Salt Lake City focused on ...
+      # [two sentences later] ... offering an onsite 9/80 schedule" (Insight
+      # Global, Data Architect) was not flagged: the patterns above need the
+      # city and "onsite" in one sentence. These two fire when Salt Lake City
+      # is stated as the place of the job (role/opportunity/located "in Salt
+      # Lake City", "Location: Salt Lake City", or a "- Salt Lake City" suffix
+      # on a title line) and onsite/hybrid appears within 500 characters,
+      # across sentences. A company merely headquartered there does not fire,
+      # and neither does a job-alert digest ("... | Salt Lake City, UT Apply
+      # Now ... - Hybrid" lists several unrelated jobs on "|"-separated rows).
+      # The two are mirror images (city first / onsite first): change the place
+      # words and the onsite words in both.
+      - "(\\b(opportunity|position|role|located|based)\\b[^.\\n]{0,40}\\bin\\s+|\\blocation\\s*:\\s*|(^|\\n)[^\\n|]{0,120}\\s[-–—]\\s*)salt lake city\\b[\\s\\S]{0,500}?\\b(on-?site|in-office|in office|in the office|hybrid)\\b"
+      - "\\b(on-?site|in-office|in office|in the office|hybrid)\\b[\\s\\S]{0,500}?(\\b(opportunity|position|role|located|based)\\b[^.\\n]{0,40}\\bin\\s+|\\blocation\\s*:\\s*)salt lake city\\b"
     min_hits: 1
     skip_if: "\\b(fully|100%|completely) remote\\b"
     verdict: "Dealbreaker — onsite or hybrid in Salt Lake City (60–90 min commute)"

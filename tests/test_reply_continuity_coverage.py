@@ -8,6 +8,7 @@ short-circuits around it.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -308,19 +309,13 @@ def test_enrich_reuses_a_cached_answer_and_records_the_id_on_the_lead(lead_with_
     conn, key, add = lead_with_inbound
     add("", "2026-07-30T11:00:00+00:00")
     calls: list[str] = []
-
-    def search(query, limit):
-        calls.append(query)
-        return [HEX_ID]
-
-    def body(message_id):
-        return f"Subject: Data Engineer at Acme\nPat sent you a message {THREAD_URL}"
-
     cache: dict = {}
-    first = {"normalizedKey": key, "recruiterName": "Pat Example", "company": "Acme", "title": "Data Engineer"}
-    rc.enrich_item_reply_links(first, conn=conn, search_gmail=search, fetch_body=body, cache=cache)
+    first = _card(key)
+    rc.enrich_item_reply_links(
+        first, conn=conn, search_gmail=_counting_search(calls, [HEX_ID]), fetch_body=_thread_body, cache=cache
+    )
     searches_after_first = len(calls)
-    second = {"normalizedKey": key, "recruiterName": "Pat Example", "company": "Acme", "title": "Data Engineer"}
+    second = _card(key)
     rc.enrich_item_reply_links(second, conn=conn, search_gmail=_no_search, fetch_body=_no_search, cache=cache)
 
     assert searches_after_first >= 1 and len(calls) == searches_after_first
@@ -343,3 +338,105 @@ def test_enrich_survives_a_database_error_while_recording_the_id(monkeypatch):
     rc.enrich_item_reply_links(item, conn=object(), search_gmail=_no_search, fetch_body=_no_search)
 
     assert item["gmailUrl"] == rc.recruiting_gmail_message_url(HEX_ID)
+
+
+# --- Stored answers: a rebuild does not ask Gmail the same question twice ---
+
+_CARD = {"recruiterName": "Pat Example", "company": "Acme", "title": "Data Engineer"}
+
+
+def _card(key: str) -> dict:
+    return {"normalizedKey": key, **_CARD}
+
+
+def _counting_search(calls: list[str], ids: list[str]):
+    def search(query, limit):
+        calls.append(query)
+        return ids
+
+    return search
+
+
+def _thread_body(message_id):
+    return f"Subject: Data Engineer at Acme\nPat sent you a message {THREAD_URL}"
+
+
+def _age_stored_answers(conn, hours: float) -> None:
+    then = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    conn.execute("UPDATE reply_link_cache SET resolved_at = ?", (then,))
+    conn.commit()
+
+
+def test_a_later_rebuild_uses_the_stored_answer_without_searching(lead_with_inbound):
+    conn, key, add = lead_with_inbound
+    add("", "2026-07-30T11:00:00+00:00")
+    calls: list[str] = []
+    first = _card(key)
+    rc.enrich_item_reply_links(first, conn=conn, search_gmail=_counting_search(calls, [HEX_ID]), fetch_body=_thread_body)
+    assert calls
+
+    # A new rebuild: no in-memory cache, and any search would fail the test.
+    second = _card(key)
+    rc.enrich_item_reply_links(second, conn=conn, search_gmail=_no_search, fetch_body=_no_search)
+
+    assert second["gmailUrl"] == first["gmailUrl"] == rc.recruiting_gmail_message_url(HEX_ID)
+    assert second["threadUrl"] == THREAD_URL
+
+
+def test_an_answer_with_both_links_is_kept_however_old(lead_with_inbound):
+    conn, key, add = lead_with_inbound
+    add("", "2026-07-30T11:00:00+00:00")
+    rc.enrich_item_reply_links(
+        _card(key), conn=conn, search_gmail=_counting_search([], [HEX_ID]), fetch_body=_thread_body
+    )
+    _age_stored_answers(conn, hours=24 * 365)
+
+    again = _card(key)
+    rc.enrich_item_reply_links(again, conn=conn, search_gmail=_no_search, fetch_body=_no_search)
+
+    assert again["threadUrl"] == THREAD_URL
+
+
+def test_nothing_found_is_remembered_then_searched_again_after_the_retry_time(lead_with_inbound):
+    conn, key, add = lead_with_inbound
+    add("", "2026-07-30T11:00:00+00:00")
+    calls: list[str] = []
+    search = _counting_search(calls, [])
+    rc.enrich_item_reply_links(_card(key), conn=conn, search_gmail=search, fetch_body=_thread_body)
+    searched_once = len(calls)
+    assert searched_once >= 1
+
+    rc.enrich_item_reply_links(_card(key), conn=conn, search_gmail=search, fetch_body=_thread_body)
+    assert len(calls) == searched_once  # still fresh: not asked again
+
+    _age_stored_answers(conn, hours=rc.UNRESOLVED_RETRY_HOURS + 1)
+    rc.enrich_item_reply_links(_card(key), conn=conn, search_gmail=search, fetch_body=_thread_body)
+    assert len(calls) > searched_once
+
+
+def test_a_new_inbound_message_makes_an_unresolved_card_search_again(lead_with_inbound):
+    conn, key, add = lead_with_inbound
+    add("", "2026-07-30T11:00:00+00:00")
+    calls: list[str] = []
+    search = _counting_search(calls, [])
+    rc.enrich_item_reply_links(_card(key), conn=conn, search_gmail=search, fetch_body=_thread_body)
+    searched_once = len(calls)
+
+    add("", (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat())
+    found = _card(key)
+    rc.enrich_item_reply_links(found, conn=conn, search_gmail=_counting_search(calls, [HEX_ID]), fetch_body=_thread_body)
+
+    assert len(calls) > searched_once
+    assert found["threadUrl"] == THREAD_URL
+
+
+def test_a_card_with_no_lead_key_uses_the_retry_time_alone(lead_with_inbound):
+    conn, _, _ = lead_with_inbound
+    calls: list[str] = []
+    search = _counting_search(calls, [])
+    rc.enrich_item_reply_links(dict(_CARD), conn=conn, search_gmail=search, fetch_body=_thread_body)
+    searched_once = len(calls)
+
+    rc.enrich_item_reply_links(dict(_CARD), conn=conn, search_gmail=search, fetch_body=_thread_body)
+
+    assert searched_once >= 1 and len(calls) == searched_once

@@ -268,6 +268,13 @@ def test_single_salesforce_integration_mention_is_not_load_bearing():
         "Senior Data Engineer\nLocation: Salt Lake City, UT (Onsite)",
         "Senior Engineer\nThis is a hybrid role in our Salt Lake City office, three days a week.",
         "Senior Engineer\nMust work onsite in SLC.",
+        # City and "onsite" in different sentences (Insight Global, 2026-12-22).
+        "Data Architect\nI'm working on a Data Architect opportunity in Salt Lake City focused on"
+        " building scalable data solutions.\nThe team is looking for SQL and Python.\n\n"
+        "This is a 12-month contract, offering an onsite 9/80 schedule.",
+        "Data Architect - 6 month Contract to hire - Salt Lake City, UT\n\nGood morning,\n"
+        "The team needs SQL and Python. This is an onsite 9/80 schedule.",
+        "Senior Engineer\nThis is a hybrid schedule, three days a week.\nThe role is based in Salt Lake City.",
     ],
 )
 def test_onsite_or_hybrid_in_salt_lake_city_is_dealbreaker(jd):
@@ -280,6 +287,11 @@ def test_onsite_or_hybrid_in_salt_lake_city_is_dealbreaker(jd):
     [
         "Senior Engineer\nLocation: Lehi, UT (Onsite)",
         "Senior Engineer\nFully remote. Our headquarters are in Salt Lake City, with optional onsite events.",
+        # A Salt Lake City company, with onsite mentioned elsewhere, is not the job's location.
+        "Senior Engineer\nRemote (US). We are a Salt Lake City company.\nOnsite onboarding week is optional.",
+        # Job-alert digest: one row's city and another row's "Hybrid" are unrelated jobs.
+        "Principal Software Engineer\nSoftware Engineer $138K | Acme | Salt Lake City, UT Apply Now"
+        " Software Engineer | Twilio | Remote Apply Now Senior Staff Engineer - Hybrid $126K | Other Co | Lehi, UT",
     ],
 )
 def test_lehi_onsite_or_fully_remote_slc_company_is_not_slc_dealbreaker(jd):

@@ -210,6 +210,20 @@ CREATE TABLE IF NOT EXISTS lead_skills (
 );
 CREATE INDEX IF NOT EXISTS idx_lead_skills_job ON lead_skills(job_key);
 CREATE INDEX IF NOT EXISTS idx_lead_skills_canonical ON lead_skills(canonical);
+-- Per-lead lookups (list_job_conversations, contacts for a lead) run once or
+-- more per lead on every Pending Actions rebuild; without these each one
+-- scanned the whole table (2026-12-22).
+CREATE INDEX IF NOT EXISTS idx_job_conversations_job ON job_conversations(job_key, occurred_at);
+CREATE INDEX IF NOT EXISTS idx_job_contacts_job ON job_contacts(job_key);
+-- Remembered answers of reply_continuity's Gmail search, so a rebuild does
+-- not ask Gmail the same question again (see reply_continuity.py).
+CREATE TABLE IF NOT EXISTS reply_link_cache (
+    cache_key TEXT PRIMARY KEY,
+    gmail_url TEXT NOT NULL DEFAULT '',
+    thread_url TEXT NOT NULL DEFAULT '',
+    message_id TEXT NOT NULL DEFAULT '',
+    resolved_at TEXT NOT NULL
+);
 """
 
 # Columns added after the initial release. New databases get them via
