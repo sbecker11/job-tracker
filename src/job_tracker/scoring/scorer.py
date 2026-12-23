@@ -128,11 +128,37 @@ def _split_hard_soft(text: str) -> tuple[str, str]:
     return "\n".join(hard_lines), "\n".join(soft_lines)
 
 
+# Gap allowed between the two halves of a ``near`` rule: inside one sentence
+# (no full stop or line break), or anywhere.
+_NEAR_GAPS = {"same": r"[^.\n]", "any": r"[\s\S]"}
+
+
+def dealbreaker_patterns(entry: dict[str, Any]) -> list[str]:
+    """Every regex of one framework.yaml dealbreaker: its ``keywords`` plus one
+    built from each ``near`` rule.
+
+    A ``near`` rule says "``a`` and ``b`` within ``within`` characters of each
+    other", so a place and a word list are each written once instead of being
+    repeated in a hand-built regex per order. ``sentences: same`` (the default)
+    keeps both in one sentence; ``any`` lets the gap cross sentences.
+    ``order: a_then_b`` matches that order only; the default is either order.
+    """
+    patterns = list(entry.get("keywords") or [])
+    for rule in entry.get("near") or []:
+        a, b = f"(?:{rule['a']})", f"(?:{rule['b']})"
+        gap = f"{_NEAR_GAPS[rule.get('sentences', 'same')]}{{0,{int(rule['within'])}}}?"
+        pattern = f"{a}{gap}{b}"
+        if rule.get("order", "either") == "either":
+            pattern += f"|{b}{gap}{a}"
+        patterns.append(pattern)
+    return patterns
+
+
 def _dealbreaker_sweep(text: str, framework: dict[str, Any]) -> list[DealbreakerHit]:
     hard_text, soft_text = _split_hard_soft(text)
     hits: list[DealbreakerHit] = []
     for entry in framework.get("dealbreakers") or []:
-        keywords = entry.get("keywords") or []
+        keywords = dealbreaker_patterns(entry)
         hard_count = _count_hits(hard_text, keywords)
         soft_count = _count_hits(soft_text, keywords)
         if hard_count == 0 and soft_count == 0:

@@ -144,25 +144,38 @@ dealbreakers:
     # Added 2026-12-10 (CLAUDE.md §3, Shawn): the Lehi–SLC commute runs
     # 60–90 minutes. onsite_only's skip_if clears any Utah site, so Salt Lake
     # City needs its own rule. Hybrid counts: it still means the commute.
-    keywords:
-      - "(on-?site|in-office|in office|in the office|hybrid)[^.\\n]{0,80}\\bsalt lake city\\b"
-      - "\\bsalt lake city\\b[^.\\n]{0,80}(on-?site|in-office|in office|hybrid)"
-      - "\\bSLC\\b[^.\\n]{0,40}(on-?site|in-office|in office|hybrid)"
-      - "(on-?site|in-office|in office|hybrid)[^.\\n]{0,40}\\bSLC\\b"
+    # Each rule: `a` and `b` within `within` characters of each other, in
+    # either order unless `order: a_then_b` (scorer.dealbreaker_patterns).
+    # `sentences: same` (the default) keeps both in one sentence; `any` lets
+    # the gap cross sentences. The onsite words are written once (&onsite).
+    near:
+      - a: &onsite "\\b(on-?site|in-office|in office|in the office|hybrid)\\b"
+        b: "\\bsalt lake city\\b"
+        within: 80
+      - a: *onsite
+        b: "\\bSLC\\b"
+        within: 40
       # Added 2026-12-22 after "opportunity in Salt Lake City focused on ...
       # [two sentences later] ... offering an onsite 9/80 schedule" (Insight
-      # Global, Data Architect) was not flagged: the patterns above need the
-      # city and "onsite" in one sentence. These two fire when Salt Lake City
+      # Global, Data Architect) was not flagged: the rules above need the
+      # city and "onsite" in one sentence. This one fires when Salt Lake City
       # is stated as the place of the job (role/opportunity/located "in Salt
-      # Lake City", "Location: Salt Lake City", or a "- Salt Lake City" suffix
-      # on a title line) and onsite/hybrid appears within 500 characters,
-      # across sentences. A company merely headquartered there does not fire,
-      # and neither does a job-alert digest ("... | Salt Lake City, UT Apply
-      # Now ... - Hybrid" lists several unrelated jobs on "|"-separated rows).
-      # The two are mirror images (city first / onsite first): change the place
-      # words and the onsite words in both.
-      - "(\\b(opportunity|position|role|located|based)\\b[^.\\n]{0,40}\\bin\\s+|\\blocation\\s*:\\s*|(^|\\n)[^\\n|]{0,120}\\s[-–—]\\s*)salt lake city\\b[\\s\\S]{0,500}?\\b(on-?site|in-office|in office|in the office|hybrid)\\b"
-      - "\\b(on-?site|in-office|in office|in the office|hybrid)\\b[\\s\\S]{0,500}?(\\b(opportunity|position|role|located|based)\\b[^.\\n]{0,40}\\bin\\s+|\\blocation\\s*:\\s*)salt lake city\\b"
+      # Lake City", or "Location: Salt Lake City") and onsite/hybrid appears
+      # within 500 characters, across sentences. A company merely
+      # headquartered there does not fire.
+      - a: *onsite
+        b: "(\\b(opportunity|position|role|located|based)\\b[^.\\n]{0,40}\\bin\\s+|\\blocation\\s*:\\s*)salt lake city\\b"
+        within: 500
+        sentences: any
+      # A "- Salt Lake City" suffix on a title line, with onsite/hybrid after
+      # it. City first only, and no "|" on the line: a job-alert digest
+      # ("... | Salt Lake City, UT Apply Now ... - Hybrid") lists several
+      # unrelated jobs on "|"-separated rows.
+      - a: "(^|\\n)[^\\n|]{0,120}\\s[-–—]\\s*salt lake city\\b"
+        b: *onsite
+        within: 500
+        sentences: any
+        order: a_then_b
     min_hits: 1
     skip_if: "\\b(fully|100%|completely) remote\\b"
     verdict: "Dealbreaker — onsite or hybrid in Salt Lake City (60–90 min commute)"

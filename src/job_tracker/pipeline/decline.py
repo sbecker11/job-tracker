@@ -207,7 +207,7 @@ def pitch_dealbreaker(
     body: str, *, subject: str = "", recruiter_name: str = "", title: str = "", framework: dict | None = None
 ) -> PitchDealbreaker | None:
     """A §3 dealbreaker the pitch itself states, with the decline letter for it."""
-    from job_tracker.scoring.scorer import DEFAULT_FRAMEWORK_PATH, load_framework
+    from job_tracker.scoring.scorer import DEFAULT_FRAMEWORK_PATH, dealbreaker_patterns, load_framework
 
     framework = framework if framework is not None else load_framework(DEFAULT_FRAMEWORK_PATH)
     text = f"{subject}\n{body}"
@@ -218,7 +218,7 @@ def pitch_dealbreaker(
             continue
         # Raw text, not the JD sweep's hard/soft split: that split drops short
         # heading-shaped lines, and "Location: Austin, TX (Onsite)" is one.
-        if any(re.search(p, text, re.I) for p in entry.get("keywords") or []):
+        if any(re.search(p, text, re.I) for p in dealbreaker_patterns(entry)):
             letter = draft_decline_letter(code, recruiter_name=recruiter_name, title=title, note=note)
             return PitchDealbreaker(label=entry["label"], letter=letter)
     return None

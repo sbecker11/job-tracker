@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
-from job_tracker.scoring.scorer import score_jd, should_run_llm_review
+from job_tracker.scoring.scorer import dealbreaker_patterns, score_jd, should_run_llm_review
 
 
 def test_load_bearing_dealbreaker_forces_pass():
@@ -297,3 +299,34 @@ def test_onsite_or_hybrid_in_salt_lake_city_is_dealbreaker(jd):
 def test_lehi_onsite_or_fully_remote_slc_company_is_not_slc_dealbreaker(jd):
     result = score_jd(jd)
     assert not any(h.id == "onsite_salt_lake_city" for h in result.dealbreaker_hits)
+
+
+# --- "near" rules: two patterns within N characters (scorer.dealbreaker_patterns) ---
+
+
+def _fires(rule: dict, text: str) -> bool:
+    return any(re.search(p, text, re.I) for p in dealbreaker_patterns({"near": [rule]}))
+
+
+def test_near_rule_matches_either_order_within_one_sentence_by_default():
+    rule = {"a": r"\bonsite\b", "b": r"\bDenver\b", "within": 30}
+
+    assert _fires(rule, "Onsite in Denver.")
+    assert _fires(rule, "Our Denver office, onsite.")
+    assert not _fires(rule, "We are in Denver. Onsite visits are optional.")
+    assert not _fires(rule, "Onsite " + "x" * 40 + " Denver")
+
+
+def test_near_rule_can_cross_sentences_and_fix_the_order():
+    rule = {"a": r"\bDenver\b", "b": r"\bonsite\b", "within": 60, "sentences": "any", "order": "a_then_b"}
+
+    assert _fires(rule, "The role is in Denver.\nThis is an onsite schedule.")
+    assert not _fires(rule, "This is an onsite schedule.\nThe role is in Denver.")
+
+
+def test_dealbreaker_patterns_keeps_plain_keywords_alongside_near_rules():
+    entry = {"keywords": ["foo"], "near": [{"a": "x", "b": "y", "within": 5}]}
+
+    assert dealbreaker_patterns(entry)[0] == "foo"
+    assert len(dealbreaker_patterns(entry)) == 2
+    assert dealbreaker_patterns({}) == []
