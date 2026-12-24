@@ -6,7 +6,8 @@
 every recruiter thread; with `?key=<lead key>` it returns that thread's
 messages and how to reply (REQUIREMENTS CONV-1). `POST /api/linkedin-lead`
 turns a pasted LinkedIn thread into a lead and regenerates the page.
-`POST /api/message-sent` logs a Message sent? click (the page posts the
+`POST /api/send-email` sends a reply from the Spexture mailbox and logs it
+(REQUIREMENTS ROUTE-9). `POST /api/message-sent` logs a Message sent? click (the page posts the
 helper URL's fields; the write stays on this machine).
 Binds 127.0.0.1 only. Vite proxies /api → this port. Do not expose on LAN.
 """
@@ -32,6 +33,7 @@ from job_tracker.pipeline.find_mail import search  # noqa: E402
 from job_tracker.pipeline.paste_linkedin import post_pasted_thread, refresh_pending_actions  # noqa: E402
 from job_tracker.pipeline.logged_send import LoggedSendError, apply_logged_send  # noqa: E402
 from job_tracker.pipeline.reveal_package import reveal_package  # noqa: E402
+from job_tracker.pipeline.spexture_send import SendEmailError, apply_send_email, page_origin_allowed  # noqa: E402
 from job_tracker.pipeline.store import DEFAULT_DB_PATH, connect  # noqa: E402
 
 DEFAULT_PORT = 3175
@@ -158,6 +160,28 @@ class FindMailHandler(BaseHTTPRequestHandler):
                 self._send(400, {"ok": False, "error": str(exc)})
                 return
             self._send(200, {"ok": True, "detail": detail})
+            return
+        if path in {"/api/send-email", "/send-email"}:
+            # Sends real mail: only the page itself may ask, and only as JSON
+            # (a form post from another site cannot set that content type).
+            is_json = "application/json" in (self.headers.get("Content-Type") or "").lower()
+            if not is_json or not page_origin_allowed(self.headers.get("Origin")):
+                self._send(403, {"ok": False, "error": "Sending is only allowed from the Pending Actions page."}, cross_origin=False)
+                return
+            raw, err = self._read_body()
+            try:
+                fields = {} if err else json.loads(raw.decode("utf-8"))
+            except json.JSONDecodeError:
+                fields = None
+            if not isinstance(fields, dict) or not fields:
+                self._send(400, {"ok": False, "error": "Send the message fields."}, cross_origin=False)
+                return
+            try:
+                result = apply_send_email(self.db_path, fields)
+            except SendEmailError as exc:
+                self._send(400, {"ok": False, "error": str(exc)}, cross_origin=False)
+                return
+            self._send(200, {"ok": True, **result}, cross_origin=False)
             return
         if path not in {"/api/linkedin-lead", "/linkedin-lead"}:
             self._send(404, {"error": "not found"})

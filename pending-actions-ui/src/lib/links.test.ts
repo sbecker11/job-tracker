@@ -19,6 +19,7 @@ import {
   leadStatusUrl,
   openLocalUrl,
   postLoggedSend,
+  sendEmailFromPage,
   recordReplyUrl,
   revealFolderUrl,
   saveContactUrl,
@@ -283,6 +284,69 @@ describe('helper URLs that log on the lead', () => {
   })
 })
 
+describe('sendEmailFromPage', () => {
+  const EMAIL = { to: 'pat@acme.example', subject: 'RE: Acme Data Engineer' }
+
+  it('posts the message, the log fields and the folder to attach, and returns what happened', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({ ok: true, from: 'shawn.becker@spexture.com', to: EMAIL.to, attached: ['Resume.docx'], filed: true, logged: true }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const logHref = leadStatusUrl('acme::data engineer', 'new', '', { channel: 'email', message: 'Hi Pat' })
+
+    const sent = await sendEmailFromPage(EMAIL, 'Hi Pat', { logHref, attachFolder: '/packages/Acme' })
+
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/send-email')
+    expect(init.headers).toEqual({ 'Content-Type': 'application/json' })
+    expect(JSON.parse(init.body)).toEqual({
+      to: EMAIL.to,
+      subject: EMAIL.subject,
+      body: 'Hi Pat',
+      attach_folder: '/packages/Acme',
+      log: { scheme: 'leadstatus', key: 'acme::data engineer', status: 'new', sent_channel: 'email', sent_message: 'Hi Pat' },
+    })
+    expect(sent).toEqual({
+      from: 'shawn.becker@spexture.com',
+      to: EMAIL.to,
+      attached: ['Resume.docx'],
+      filed: true,
+      logged: true,
+      logError: undefined,
+    })
+  })
+
+  it('sends without log fields when there is no helper link, and fills in what the answer leaves out', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true, logError: 'no lead' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const sent = await sendEmailFromPage(EMAIL, 'Hi Pat', { logHref: 'https://example.test/not-a-helper' })
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).log).toBeUndefined()
+    expect(sent).toEqual({
+      from: 'shawn.becker@spexture.com',
+      to: EMAIL.to,
+      attached: [],
+      filed: false,
+      logged: false,
+      logError: 'no lead',
+    })
+  })
+
+  it('passes on why the message did not go', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ ok: false, error: 'That is not one email address.' }, false, 400)))
+    await expect(sendEmailFromPage(EMAIL, 'Hi')).rejects.toThrow('That is not one email address.')
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({}, false, 500)))
+    await expect(sendEmailFromPage(EMAIL, 'Hi')).rejects.toThrow('The message was not sent.')
+  })
+
+  it('says nothing was sent when mini1 cannot be reached', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+    await expect(sendEmailFromPage(EMAIL, 'Hi')).rejects.toThrow('Could not reach mini1 to send the message. Nothing was sent.')
+  })
+})
+
 describe('postLoggedSend', () => {
   it('posts the helper link as JSON fields to the local API', async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }))
@@ -393,7 +457,7 @@ describe('sendRoutes', () => {
   const sender = { company: 'Acme', title: 'Data Engineer' }
   const THREAD = 'https://www.linkedin.com/messaging/thread/2-test/'
 
-  it('describes an email route that opens Gmail filled in', () => {
+  it('describes an email route the page sends itself, with Gmail as the last resort', () => {
     const [route] = sendRoutes({ plan: plan([{ kind: 'compose', channel: 'email', to: 'pat@acme.example' }]), sender })
     expect(route).toMatchObject({
       channel: 'email',
@@ -403,7 +467,10 @@ describe('sendRoutes', () => {
       to: 'pat@acme.example',
       prefilled: true,
     })
-    expect(route.step).toContain('Click "Email Pat".')
+    expect(route.step).toBe(
+      'Click "Email Pat", check the recipient, then press Send now. It goes out from shawn.becker@spexture.com.',
+    )
+    expect(route.email).toEqual({ to: 'pat@acme.example', subject: 'RE: Acme Data Engineer' })
     const href = new URL(route.href('Hello there'))
     expect(href.searchParams.get('to')).toBe('pat@acme.example')
     expect(href.searchParams.get('su')).toBe('RE: Acme Data Engineer')

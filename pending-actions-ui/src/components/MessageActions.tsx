@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { copyMessageText, sameMessage, textFromCopyTarget } from '../lib/copyMessage'
-import { isClientOnServer, isLoggedSendHref, openLocalUrl, postLoggedSend, revealFolderUrl, type SendRoute } from '../lib/links'
+import {
+  isClientOnServer,
+  isLoggedSendHref,
+  openLocalUrl,
+  postLoggedSend,
+  revealFolderUrl,
+  sendEmailFromPage,
+  SPEXTURE_FROM,
+  type SendRoute,
+} from '../lib/links'
 import { checkMessage, type QualityContext, type QualityIssue } from '../lib/replyQuality'
 
 /** The one button row under every editable message, in the order of the task:
@@ -78,6 +87,11 @@ export function MessageActions({
   const [logError, setLogError] = useState('')
   const [packageAt, setPackageAt] = useState('')
   const [packageNote, setPackageNote] = useState('')
+  const [confirming, setConfirming] = useState(false)
+  const [attach, setAttach] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [sendError, setSendError] = useState('')
+  const [sendNote, setSendNote] = useState('')
   const hasText = Boolean(text.trim())
   const copied = hasText && copiedText === text
   const messageSent = messageSentDone || Boolean(sentAt)
@@ -168,6 +182,36 @@ export function MessageActions({
       })
   }
 
+  // An email route whose send can be logged goes out from the page itself, from
+  // the Spexture mailbox, after a confirm step (REQUIREMENTS ROUTE-9).
+  const direct = route?.email && messageSentHref && isLoggedSendHref(messageSentHref) ? route.email : undefined
+  const mentionsAttachment = /\battach/i.test(text)
+  const openConfirm = () => {
+    setAttach(Boolean(packageFolder) && mentionsAttachment)
+    setSendError('')
+    setConfirming(true)
+  }
+  const sendNow = () => {
+    if (!direct || sending) return
+    setSending(true)
+    setSendError('')
+    void sendEmailFromPage(direct, text, { logHref: messageSentHref, attachFolder: attach ? packageFolder : undefined })
+      .then((sent) => {
+        const parts = [`Sent to ${sent.to} from ${sent.from}`]
+        if (sent.attached.length) parts.push(`with ${sent.attached.join(' and ')}`)
+        let note = `${parts.join(' ')}.`
+        if (!sent.logged) note += ` It was not logged on the lead${sent.logError ? `: ${sent.logError}` : '.'}`
+        if (!sent.filed) note += ' No copy was filed in the Sent folder.'
+        setSendNote(note)
+        setConfirming(false)
+        logMessage()
+      })
+      .catch((err: unknown) => {
+        setSendError(err instanceof Error ? err.message : 'The message was not sent.')
+      })
+      .finally(() => setSending(false))
+  }
+
   const sendHref = route ? (route.sendsAndLogs ? selfLogHref || '' : route.href(text)) : ''
   const messageSentLabel = messageSentBusy || logging ? 'Logging…' : messageSent ? 'Message sent ✓' : 'Message sent?'
 
@@ -187,7 +231,17 @@ export function MessageActions({
         >
           {copied ? 'Copied ✓' : 'Copy message'}
         </button>
-        {route && sendHref ? (
+        {direct ? (
+          copied && !messageSent ? (
+            <button type="button" className="btn" onClick={openConfirm} title={route?.step}>
+              Send message
+            </button>
+          ) : (
+            <span className="btn disabled" title={messageSent ? 'Already sent' : 'Copy the message first'}>
+              Send message
+            </span>
+          )
+        ) : route && sendHref ? (
           copied ? (
             <a
               className="btn"
@@ -264,10 +318,45 @@ export function MessageActions({
         )}
         {route && (
           <span className="send-how">
-            {route.note ?? (route.prefilled ? `opens ${route.how}, filled in` : `opens ${route.how}`)}
+            {direct
+              ? `sends from ${SPEXTURE_FROM}`
+              : (route.note ?? (route.prefilled ? `opens ${route.how}, filled in` : `opens ${route.how}`))}
           </span>
         )}
       </div>
+      {direct && confirming && !messageSent && (
+        <div className="send-confirm" role="group" aria-label="Confirm send">
+          <p>
+            Send this message to <strong>{direct.to}</strong> from <strong>{SPEXTURE_FROM}</strong>? Subject:{' '}
+            {direct.subject}
+          </p>
+          {packageFolder && (
+            <label className="send-attach">
+              <input type="checkbox" checked={attach} onChange={(e) => setAttach(e.target.checked)} /> Attach the résumé
+              and cover letter
+            </label>
+          )}
+          {mentionsAttachment && !attach && (
+            <p className="quality-review" role="status">
+              The message mentions an attachment, and nothing will be attached.
+            </p>
+          )}
+          {sendError && (
+            <p className="quality-review" role="status">
+              {sendError}
+            </p>
+          )}
+          <div className="actions">
+            <button type="button" className="btn primary" disabled={sending} onClick={sendNow}>
+              {sending ? 'Sending…' : 'Send now'}
+            </button>
+            <button type="button" className="btn link muted" disabled={sending} onClick={() => setConfirming(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      {sendNote && <p className="quality-ok">{sendNote}</p>}
       {review && review.length === 0 && copied && <p className="quality-ok">Quality check passed ✓ — copied.</p>}
       {copyFailed && !copied && (
         <p className="quality-review" role="status">

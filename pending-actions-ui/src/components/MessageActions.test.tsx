@@ -421,6 +421,179 @@ describe('MessageActions: Send message', () => {
   })
 })
 
+describe('MessageActions: sending an email from the page', () => {
+  const SENT = { ok: true, from: 'shawn.becker@spexture.com', to: 'sam@globex.example', attached: [], filed: true, logged: true }
+  const FOLDER = '/Users/someone/Desktop/Resumes/2026/Globex'
+
+  function sendCalls(fetchMock: ReturnType<typeof vi.fn>) {
+    return fetchMock.mock.calls.filter(([url]) => url === '/api/send-email').map(([, init]) => JSON.parse(init.body))
+  }
+
+  async function ready(props: Props = {}): Promise<HTMLDivElement> {
+    const host = await compose({ route: EMAIL, messageSentHref: LOG_HREF, ...props })
+    await click(button(host, 'Copy message'))
+    return host
+  }
+
+  it('says it sends from the Spexture address, and asks before sending', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(SENT))
+    vi.stubGlobal('fetch', fetchMock)
+    const host = await compose({ route: EMAIL, messageSentHref: LOG_HREF })
+    expect(host.querySelector('.send-how')?.textContent).toBe('sends from shawn.becker@spexture.com')
+    expect(button(host, 'Send message').title).toBe('Copy the message first')
+
+    await click(button(host, 'Copy message'))
+    const send = button(host, 'Send message')
+    expect(send.tagName).toBe('BUTTON')
+    await click(send)
+
+    expect(host.querySelector('.send-confirm p')?.textContent).toBe(
+      'Send this message to sam@globex.example from shawn.becker@spexture.com? Subject: RE: Globex ML Engineer',
+    )
+    expect(host.querySelector('.send-attach')).toBeNull()
+    expect(sendCalls(fetchMock)).toEqual([])
+  })
+
+  it('Cancel closes the question and sends nothing', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(SENT))
+    vi.stubGlobal('fetch', fetchMock)
+    const host = await ready()
+    await click(button(host, 'Send message'))
+    await click(button(host, 'Cancel'))
+
+    expect(host.querySelector('.send-confirm')).toBeNull()
+    expect(sendCalls(fetchMock)).toEqual([])
+  })
+
+  it('Send now sends the message with its log fields, then counts it as sent', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(SENT))
+    vi.stubGlobal('fetch', fetchMock)
+    const onMessageSent = vi.fn()
+    const host = await ready({ onMessageSent })
+    await click(button(host, 'Send message'))
+    await click(button(host, 'Send now'))
+    await flush()
+
+    expect(sendCalls(fetchMock)).toEqual([
+      {
+        to: 'sam@globex.example',
+        subject: 'RE: Globex ML Engineer',
+        body: CLEAN,
+        log: { scheme: 'leadstatus', key: 'globex::ml engineer', status: 'new', sent_channel: 'email', sent_message: 'Hi Sam' },
+      },
+    ])
+    expect(onMessageSent).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('.send-confirm')).toBeNull()
+    expect(host.textContent).toContain('Sent to sam@globex.example from shawn.becker@spexture.com.')
+    expect((button(host, 'Message sent ✓') as HTMLButtonElement).disabled).toBe(true)
+    const off = button(host, 'Send message')
+    expect(off.tagName).toBe('SPAN')
+    expect(off.title).toBe('Already sent')
+  })
+
+  it('offers the résumé and cover letter, ticked when the message mentions an attachment', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ...SENT, attached: ['Resume.docx', 'Cover_Letter.docx'] }))
+    vi.stubGlobal('fetch', fetchMock)
+    const host = await ready({ initial: `Hi Sam,\n\nMy résumé is attached.\n\n${SIG}`, packageFolder: FOLDER })
+    await click(button(host, 'Send message'))
+    const box = host.querySelector<HTMLInputElement>('.send-attach input')!
+    expect(box.checked).toBe(true)
+    expect(host.querySelector('.send-confirm .quality-review')).toBeNull()
+
+    await click(button(host, 'Send now'))
+    await flush()
+
+    expect(sendCalls(fetchMock)[0].attach_folder).toBe(FOLDER)
+    expect(host.textContent).toContain(
+      'Sent to sam@globex.example from shawn.becker@spexture.com with Resume.docx and Cover_Letter.docx.',
+    )
+  })
+
+  it('warns when the message mentions an attachment and nothing will be attached', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(SENT)))
+    const host = await ready({ initial: `Hi Sam,\n\nMy résumé is attached.\n\n${SIG}`, packageFolder: FOLDER })
+    await click(button(host, 'Send message'))
+    await click(host.querySelector<HTMLInputElement>('.send-attach input')!)
+
+    expect(host.querySelector('.send-confirm .quality-review')?.textContent).toBe(
+      'The message mentions an attachment, and nothing will be attached.',
+    )
+  })
+
+  it('leaves the box unticked when the message does not mention one, and sends no folder', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(SENT))
+    vi.stubGlobal('fetch', fetchMock)
+    const host = await ready({ packageFolder: FOLDER })
+    await click(button(host, 'Send message'))
+    expect(host.querySelector<HTMLInputElement>('.send-attach input')!.checked).toBe(false)
+    await click(button(host, 'Send now'))
+    await flush()
+
+    expect(sendCalls(fetchMock)[0].attach_folder).toBeUndefined()
+  })
+
+  it('says why a message did not go, and lets it be sent again', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ ok: false, error: 'The mail server did not accept the message: timed out' }, false, 400))
+      .mockRejectedValueOnce('boom')
+      .mockResolvedValue(jsonResponse(SENT))
+    vi.stubGlobal('fetch', fetchMock)
+    const onMessageSent = vi.fn()
+    const host = await ready({ onMessageSent })
+    await click(button(host, 'Send message'))
+    await click(button(host, 'Send now'))
+    await flush()
+
+    expect(host.querySelector('.send-confirm .quality-review')?.textContent).toBe(
+      'The mail server did not accept the message: timed out',
+    )
+    expect(onMessageSent).not.toHaveBeenCalled()
+
+    await click(button(host, 'Send now'))
+    await flush()
+    expect(host.querySelector('.send-confirm .quality-review')?.textContent).toBe(
+      'Could not reach mini1 to send the message. Nothing was sent.',
+    )
+
+    await click(button(host, 'Send now'))
+    await flush()
+    expect(onMessageSent).toHaveBeenCalledTimes(1)
+  })
+
+  it('says so when the message went but was not logged or filed', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(jsonResponse({ ...SENT, filed: false, logged: false, logError: 'Message sent needs a lead and a status.' })),
+    )
+    const host = await ready()
+    await click(button(host, 'Send message'))
+    await click(button(host, 'Send now'))
+    await flush()
+
+    expect(host.textContent).toContain(
+      'Sent to sam@globex.example from shawn.becker@spexture.com. It was not logged on the lead: Message sent needs a lead and a status. No copy was filed in the Sent folder.',
+    )
+  })
+
+  it('reports a send that was not logged even with no reason given', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ ...SENT, logged: false })))
+    const host = await ready()
+    await click(button(host, 'Send message'))
+    await click(button(host, 'Send now'))
+    await flush()
+
+    expect(host.textContent).toContain('It was not logged on the lead.')
+  })
+
+  it('with nothing to log the send against, falls back to the compose link', async () => {
+    const host = await compose({ route: EMAIL })
+    await click(button(host, 'Copy message'))
+    expect(button(host, 'Send message').tagName).toBe('A')
+    expect(host.querySelector('.send-how')?.textContent).toBe('opens email, filled in')
+  })
+})
+
 describe('MessageActions: Message sent?', () => {
   it('is off when nothing would record the click', async () => {
     const host = await compose({ route: EMAIL })

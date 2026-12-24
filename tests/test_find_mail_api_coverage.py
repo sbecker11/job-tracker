@@ -519,3 +519,67 @@ def test_api_defaults_to_loopback_only():
 
     assert module.DEFAULT_HOST == "127.0.0.1"
     assert module.DEFAULT_PORT == 3175
+
+
+# --- POST /api/send-email ---------------------------------------------------
+
+_PAGE = {"Content-Type": "application/json", "Origin": "http://127.0.0.1:3174"}
+_MAIL = {"to": "pat@globex.example", "subject": "Re: Data Engineer", "body": "Hi Pat"}
+
+
+def _post_send(api, payload, headers=None):
+    body = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+    status, data, sent_headers = api.request("POST", "/api/send-email", body, _PAGE if headers is None else headers)
+    return status, data, sent_headers
+
+
+def test_send_email_sends_through_the_spexture_mailbox_and_reports_the_result(api, db, monkeypatch):
+    seen = []
+
+    def fake_apply(db_path, fields):
+        seen.append((db_path, fields))
+        return {"from": "shawn.becker@spexture.com", "to": fields["to"], "attached": [], "filed": True, "logged": True}
+
+    monkeypatch.setattr(api.module, "apply_send_email", fake_apply)
+
+    status, result, headers = _post_send(api, _MAIL)
+
+    assert status == 200 and result["ok"] is True and result["logged"] is True
+    assert seen == [(db, _MAIL)]
+    assert "access-control-allow-origin" not in headers  # no other site may read the answer
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Content-Type": "application/json", "Origin": "https://evil.example"},
+        {"Content-Type": "application/json"},
+        {"Content-Type": "text/plain", "Origin": "http://127.0.0.1:3174"},
+    ],
+)
+def test_send_email_refuses_anything_but_the_page_itself(api, monkeypatch, headers):
+    monkeypatch.setattr(api.module, "apply_send_email", lambda *a: pytest.fail("must not send"))
+
+    status, result, _ = _post_send(api, _MAIL, headers)
+
+    assert status == 403 and "only allowed from the Pending Actions page" in result["error"]
+
+
+@pytest.mark.parametrize("body", [b"", b"{not json", b'["to"]', b"{}"])
+def test_send_email_rejects_a_bad_request(api, monkeypatch, body):
+    monkeypatch.setattr(api.module, "apply_send_email", lambda *a: pytest.fail("must not send"))
+
+    status, result, _ = _post_send(api, body)
+
+    assert (status, result) == (400, {"ok": False, "error": "Send the message fields."})
+
+
+def test_send_email_reports_why_a_message_did_not_go(api, monkeypatch):
+    def refuse(db_path, fields):
+        raise api.module.SendEmailError("That is not one email address.")
+
+    monkeypatch.setattr(api.module, "apply_send_email", refuse)
+
+    status, result, _ = _post_send(api, _MAIL)
+
+    assert (status, result) == (400, {"ok": False, "error": "That is not one email address."})

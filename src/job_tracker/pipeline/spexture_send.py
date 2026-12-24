@@ -1,0 +1,253 @@
+"""Send a recruiter reply from shawn.becker@spexture.com, straight from the page.
+
+The Pending Actions page used to open a Gmail compose window for an email
+reply. Spexture mail is hosted at Hostinger, not Google, so that window
+belonged to another account and the reply went out from the wrong address
+(found 2026-12-23). This module sends the reply through Spexture's own mail
+server instead, so the From address is always the one on the résumé.
+
+One send does four things, in this order:
+
+1. sends the message (blind copy to the recruiting mailbox, as before, so the
+   Sent scan still sees it);
+2. files a copy in the Spexture mailbox's Sent folder (best effort);
+3. logs it on the lead through the same path as a Message sent? click;
+4. reports what happened, so the page never says "sent" for a message that
+   was not accepted by the mail server.
+
+The mailbox login is the one the tracker already uses to read Spexture mail
+(``SPEXTURE_IMAP_*`` in the shared .env). ``SPEXTURE_SMTP_HOST`` /
+``SPEXTURE_SMTP_PORT`` override the mail server; by default it is the IMAP
+host with ``imap.`` replaced by ``smtp.``, port 465.
+"""
+
+from __future__ import annotations
+
+import imaplib
+import mimetypes
+import os
+import re
+import smtplib
+import socket
+import time
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
+from pathlib import Path
+from urllib.parse import urlparse
+
+from job_tracker.email.imap_reader import ImapAccount
+from job_tracker.email.imap_reader import connect as imap_connect
+from job_tracker.pipeline.logged_send import LoggedSendError, apply_logged_send
+from job_tracker.pipeline.reply_continuity import RECRUITING_GMAIL_USER
+from job_tracker.pipeline.reveal_package import package_attachments
+from job_tracker.pipeline.store import connect as db_connect
+
+FROM_NAME = "Shawn Becker"
+SENT_FOLDER = "INBOX.Sent"
+MAX_BODY_CHARS = 20_000
+# The same message to the same person within this many seconds is a double
+# click or a retry of a request that did go through: refuse it.
+REPEAT_WINDOW_SECONDS = 120
+
+_ADDRESS_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+_OWN_ADDRESS_RE = re.compile(r"(?i)@spexture\.com$|^shawnbecker\.recruiting@|^scbboston@|^sbecker@alum\.mit\.edu$")
+
+_recent: dict[tuple[str, str, str], float] = {}
+
+
+class SendEmailError(ValueError):
+    """The message was not sent. The text is safe to show in the page."""
+
+
+def page_origin_allowed(origin: str | None) -> bool:
+    """True when a request's Origin header is the Pending Actions page itself.
+
+    The API listens on this machine only, but any web page open in the browser
+    can still post to it. A page from anywhere else must never be able to send
+    mail as Shawn, so a send is accepted only from this machine's own names
+    (plus any in ``PENDING_ACTIONS_ORIGIN_HOSTS``, comma-separated). A request
+    with no Origin header is refused too.
+    """
+    host = (urlparse(origin or "").hostname or "").lower()
+    if not host:
+        return False
+    name = socket.gethostname().lower()
+    short = name.split(".")[0]
+    allowed = {"127.0.0.1", "localhost", "::1", name, short, f"{short}.local"}
+    allowed |= {h.strip().lower() for h in os.environ.get("PENDING_ACTIONS_ORIGIN_HOSTS", "").split(",") if h.strip()}
+    return host in allowed
+
+
+def smtp_endpoint(account: ImapAccount) -> tuple[str, int]:
+    host = os.environ.get("SPEXTURE_SMTP_HOST", "") or re.sub(r"^imap\.", "smtp.", account.host)
+    return host, int(os.environ.get("SPEXTURE_SMTP_PORT", "") or 465)
+
+
+def build_message(
+    *,
+    sender: str,
+    to: str,
+    subject: str,
+    body: str,
+    bcc: str = RECRUITING_GMAIL_USER,
+    attachments: list[Path] | None = None,
+    in_reply_to: str = "",
+) -> EmailMessage:
+    msg = EmailMessage()
+    msg["From"] = f"{FROM_NAME} <{sender}>"
+    msg["To"] = to
+    if bcc:
+        msg["Bcc"] = bcc
+    msg["Subject"] = subject
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=sender.rsplit("@", 1)[-1])
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+        msg["References"] = in_reply_to
+    msg.set_content(body)
+    for path in attachments or []:
+        kind, _ = mimetypes.guess_type(path.name)
+        maintype, _, subtype = (kind or "application/octet-stream").partition("/")
+        msg.add_attachment(path.read_bytes(), maintype=maintype, subtype=subtype, filename=path.name)
+    return msg
+
+
+def _checked(to: str, subject: str, body: str) -> tuple[str, str, str]:
+    to, subject = to.strip(), " ".join(subject.split())
+    if not _ADDRESS_RE.match(to):
+        raise SendEmailError("That is not one email address.")
+    if _OWN_ADDRESS_RE.search(to):
+        raise SendEmailError("That is one of your own addresses, not the recruiter's.")
+    if not subject:
+        raise SendEmailError("The message needs a subject.")
+    if not body.strip():
+        raise SendEmailError("Write the message first.")
+    if len(body) > MAX_BODY_CHARS:
+        raise SendEmailError("The message is too long to send from the page.")
+    return to, subject, body
+
+
+def _refuse_repeat(to: str, subject: str, body: str, now: float) -> None:
+    for key, at in list(_recent.items()):
+        if now - at > REPEAT_WINDOW_SECONDS:
+            del _recent[key]
+    if (to.lower(), subject, body) in _recent:
+        raise SendEmailError("This exact message was already sent to that address a moment ago.")
+
+
+def _file_in_sent(account: ImapAccount, msg: EmailMessage, *, connect=imap_connect) -> bool:
+    """Put a copy in the mailbox's Sent folder. A failure here does not undo the send."""
+    try:
+        conn = connect(account)
+        try:
+            status, _ = conn.append(SENT_FOLDER, "(\\Seen)", imaplib.Time2Internaldate(time.time()), msg.as_bytes())
+        finally:
+            conn.logout()
+    except Exception:
+        return False
+    return status == "OK"
+
+
+def send_email(
+    to: str,
+    subject: str,
+    body: str,
+    *,
+    attachments: list[Path] | None = None,
+    in_reply_to: str = "",
+    account: ImapAccount | None = None,
+    smtp=smtplib.SMTP_SSL,
+    connect=imap_connect,
+    clock=time.time,
+) -> dict:
+    """Send one message from the Spexture mailbox. Raises SendEmailError when it did not go."""
+    to, subject, body = _checked(to, subject, body)
+    _refuse_repeat(to, subject, body, clock())
+    if account is None:
+        account = ImapAccount.from_env_if_configured("SPEXTURE")
+    if account is None:
+        raise SendEmailError("The Spexture mailbox login is not set up on this machine (SPEXTURE_IMAP_* in .env).")
+    msg = build_message(
+        sender=account.user, to=to, subject=subject, body=body, attachments=attachments, in_reply_to=in_reply_to
+    )
+    host, port = smtp_endpoint(account)
+    try:
+        server = smtp(host, port, timeout=30)
+        try:
+            server.login(account.user, account.password)
+            refused = server.send_message(msg)
+        finally:
+            try:
+                server.quit()
+            except smtplib.SMTPException:
+                pass
+    except (smtplib.SMTPException, OSError) as exc:
+        raise SendEmailError(f"The mail server did not accept the message: {exc}") from exc
+    if refused:
+        raise SendEmailError(f"The mail server refused {', '.join(sorted(refused))}.")
+    _recent[(to.lower(), subject, body)] = clock()
+    del msg["Bcc"]  # the filed copy shows what the recipient got
+    return {
+        "from": account.user,
+        "to": to,
+        "attached": [p.name for p in attachments or []],
+        "filed": _file_in_sent(account, msg, connect=connect),
+    }
+
+
+def _reply_reference(db: Path, job_key: str) -> str:
+    """Message-ID of the newest email this lead's recruiter sent, so the reply threads under it."""
+    if not job_key:
+        return ""
+    conn = db_connect(db)
+    try:
+        row = conn.execute(
+            "SELECT rfc_message_id FROM job_conversations WHERE job_key = ? AND direction = 'inbound' "
+            "AND channel = 'email' AND COALESCE(rfc_message_id, '') <> '' ORDER BY occurred_at DESC LIMIT 1",
+            (job_key,),
+        ).fetchone()
+    finally:
+        conn.close()
+    ref = (row[0] if row else "").strip()
+    if "@" not in ref or any(c.isspace() for c in ref):
+        return ""
+    return ref if ref.startswith("<") else f"<{ref}>"
+
+
+def apply_send_email(db: Path, fields: dict, *, send=send_email, log=apply_logged_send) -> dict:
+    """One Send click from the page: send, then log on the lead.
+
+    ``fields``: ``to``, ``subject``, ``body``; optional ``attach_folder`` (the
+    lead's package folder: its résumé and cover letter are attached) and
+    ``log`` (the same fields a Message sent? click posts).
+    """
+    log_fields = fields.get("log")
+    if log_fields is not None and not isinstance(log_fields, dict):
+        raise SendEmailError("Send the message fields.")
+    attachments: list[Path] = []
+    folder = str(fields.get("attach_folder") or "").strip()
+    if folder:
+        try:
+            attachments = package_attachments(Path(folder))
+        except ValueError as exc:
+            raise SendEmailError(f"Could not attach the résumé: {exc}.") from exc
+        if not attachments:
+            raise SendEmailError("That lead's folder has no résumé or cover letter to attach.")
+    job_key = str((log_fields or {}).get("key") or "").strip()
+    result = send(
+        str(fields.get("to") or ""),
+        str(fields.get("subject") or ""),
+        str(fields.get("body") or ""),
+        attachments=attachments,
+        in_reply_to=_reply_reference(db, job_key),
+    )
+    result["logged"] = False
+    if log_fields:
+        # It went by email whatever route the card showed first.
+        log_fields = {**log_fields, **{k: "email" for k in ("sent_channel", "channel") if k in log_fields}}
+        try:
+            result["detail"] = log(db, log_fields)
+            result["logged"] = True
+        except LoggedSendError as exc:
+            result["logError"] = str(exc)
+    return result

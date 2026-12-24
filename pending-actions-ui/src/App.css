@@ -2078,3 +2078,21 @@ th.num {
 .jd-review-fail {
   color: var(--danger);
 }
+
+/* Confirm step before the page sends an email itself (ROUTE-9). */
+.send-confirm {
+  margin: 0.5rem 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--warn, #c9a227);
+  border-radius: 6px;
+  font-size: 0.9rem;
+}
+
+.send-confirm p {
+  margin: 0 0 0.4rem;
+}
+
+.send-attach {
+  display: block;
+  margin: 0 0 0.4rem;
+}

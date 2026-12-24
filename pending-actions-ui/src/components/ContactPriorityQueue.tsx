@@ -140,7 +140,12 @@ function DetailMessageActions({
   | 'packageFolder'
 >) {
   const routes = sendRoutes(messageTarget(item)).filter((r) => !r.sendsAndLogs)
-  const [route, ...others] = routes
+  // Picking a secondary email route makes it the main one, so it is sent from
+  // the page like any other email (REQUIREMENTS ROUTE-9).
+  const [picked, setPicked] = useState('')
+  const routeKey = (r: (typeof routes)[number]) => `${r.how}:${r.to}`
+  const route = routes.find((r) => routeKey(r) === picked) ?? routes[0]
+  const others = routes.filter((r) => r !== route)
   return (
     <>
       <MessageActions
@@ -156,22 +161,34 @@ function DetailMessageActions({
       />
       {others.length > 0 && (
         <div className="actions secondary-actions">
-          {others.map((r) => (
-            <a
-              key={`${r.how}:${r.to}`}
-              className="btn link"
-              href={r.href(text)}
-              target="_blank"
-              rel="noreferrer"
-              title={r.step}
-              onClick={() => {
-                if (!r.prefilled && text) void copyText(text)
-              }}
-            >
-              {r.button}
-              {r.note ? ` — ${r.note}` : ''}
-            </a>
-          ))}
+          {others.map((r) =>
+            r.email ? (
+              <button
+                key={routeKey(r)}
+                type="button"
+                className="btn link"
+                title={r.step}
+                onClick={() => setPicked(routeKey(r))}
+              >
+                {r.button}
+              </button>
+            ) : (
+              <a
+                key={routeKey(r)}
+                className="btn link"
+                href={r.href(text)}
+                target="_blank"
+                rel="noreferrer"
+                title={r.step}
+                onClick={() => {
+                  if (!r.prefilled && text) void copyText(text)
+                }}
+              >
+                {r.button}
+                {r.note ? ` — ${r.note}` : ''}
+              </a>
+            ),
+          )}
         </div>
       )}
     </>

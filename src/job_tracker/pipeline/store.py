@@ -357,6 +357,8 @@ _MIGRATIONS: list[tuple[str, str, str]] = [
     ("job_leads", "declined_at", "ALTER TABLE job_leads ADD COLUMN declined_at TEXT"),
     ("job_leads", "reopened_at", "ALTER TABLE job_leads ADD COLUMN reopened_at TEXT"),
     ("job_contacts", "linkedin_url", "ALTER TABLE job_contacts ADD COLUMN linkedin_url TEXT"),
+    # Read by scripts/backfill_contact_names.py; older databases already have it.
+    ("job_contacts", "deleted_at", "ALTER TABLE job_contacts ADD COLUMN deleted_at TEXT"),
 ]
 
 # models.LEAD_STAGES -> the timestamp column stamped when a lead enters that

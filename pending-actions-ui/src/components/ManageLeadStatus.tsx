@@ -254,6 +254,7 @@ export function ManageLeadForm({
   const [letterEdit, setLetterEdit] = useState<string | null>(null)
   const [sent, setSent] = useState('')
   const [sentVia, setSentVia] = useState('')
+  const [pickedRoute, setPickedRoute] = useState('')
 
   const canDecline = Boolean(decline && target && reasons.length)
   const declining = canDecline && status === DECLINE_STATUS
@@ -295,8 +296,10 @@ export function ManageLeadForm({
   }
 
   const routes = target ? sendRoutes(target) : []
-  const route = routes[0]
-  const otherRoutes = routes.slice(1)
+  // Picking a secondary email route makes it the main one, so it is sent from
+  // the page like any other email (REQUIREMENTS ROUTE-9).
+  const route = routes.find((r) => r.button === pickedRoute) ?? routes[0]
+  const otherRoutes = routes.filter((r) => r !== route)
   const phone = (target?.sender.phone || '').trim()
   const mode = declining ? 'decline' : replying ? 'reply' : 'followup'
   const afterSent = declining ? decline?.onClosed : replying ? reply?.onSent : onApplied
@@ -554,21 +557,36 @@ export function ManageLeadForm({
                 </select>
               </label>
               <div className="actions secondary-actions">
-                {otherRoutes.map((r) => (
-                  <a
-                    key={r.button}
-                    className="btn link"
-                    href={r.href(text)}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={() => {
-                      setSentVia(r.channel)
-                      if (!r.prefilled) void copyText(text)
-                    }}
-                  >
-                    {r.button}
-                  </a>
-                ))}
+                {otherRoutes.map((r) =>
+                  r.email ? (
+                    <button
+                      key={r.button}
+                      type="button"
+                      className="btn link"
+                      title={r.step}
+                      onClick={() => {
+                        setSentVia('')
+                        setPickedRoute(r.button)
+                      }}
+                    >
+                      {r.button}
+                    </button>
+                  ) : (
+                    <a
+                      key={r.button}
+                      className="btn link"
+                      href={r.href(text)}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={() => {
+                        setSentVia(r.channel)
+                        if (!r.prefilled) void copyText(text)
+                      }}
+                    >
+                      {r.button}
+                    </a>
+                  ),
+                )}
                 {phone && !routes.some((r) => r.how === 'call') && (
                   <a className="btn link" href={callUrl(phone)} title="Call instead — the message works as talking points">
                     Call {target.sender.name?.split(/\s+/)[0] || phone}

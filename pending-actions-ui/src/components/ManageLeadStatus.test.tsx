@@ -772,24 +772,28 @@ describe('Manage Lead form: More options', () => {
     const via = host.querySelector<HTMLSelectElement>('.sent-via select')!
     expect(optionLabels(via)).toEqual(['LinkedIn', 'Email', 'Text', 'Other'])
     expect(via.value).toBe('linkedin')
-    const others = [...host.querySelectorAll<HTMLAnchorElement>('.secondary-actions > a')]
+    const others = [...host.querySelectorAll<HTMLElement>('.secondary-actions > a, .secondary-actions > button')]
     expect(others.map((a) => a.textContent)).toEqual(['Email Sam', 'Call Sam'])
-
-    // Gmail opens with the message filled in, so nothing is put on the clipboard.
-    const mail = new URL(others[0].getAttribute('href')!)
-    expect(mail.hostname).toBe('mail.google.com')
-    expect(mail.searchParams.get('to')).toBe('sam@globex.example')
-    expect(mail.searchParams.get('su')).toBe('RE: Globex ML Engineer')
-    expect(mail.searchParams.get('body')).toBe(REPLY)
-    await click(others[0])
-    expect(writeText).not.toHaveBeenCalled()
-    expect(via.value).toBe('email')
 
     // A call cannot carry the message: it is copied to use as talking points.
     expect(others[1].getAttribute('href')).toBe('tel:8015550142')
     await click(others[1])
     expect(writeText).toHaveBeenCalledWith(REPLY)
     expect(via.value).toBe('other')
+
+    // Email is never a Gmail link: picking it makes it the main route, which
+    // the page sends itself from the Spexture address.
+    expect(others[0].tagName).toBe('BUTTON')
+    await click(others[0])
+    expect(via.value).toBe('email')
+    expect(host.querySelector('.send-how')?.textContent).toBe('sends from shawn.becker@spexture.com')
+    expect(findButton(host, 'Email Sam')).toBeUndefined()
+    expect(host.querySelector('a[href*="mail.google.com/mail/u/1/?"]')).toBeNull()
+    await click(button(host, 'Copy message'))
+    await click(button(host, 'Send message'))
+    expect(host.querySelector('.send-confirm p')?.textContent).toContain(
+      'Send this message to sam@globex.example from shawn.becker@spexture.com?',
+    )
 
     await choose(via, 'sms')
     await click(button(host, 'Message sent?'))
@@ -802,14 +806,14 @@ describe('Manage Lead form: More options', () => {
         channel: 'linkedin',
         routes: [
           { kind: 'thread', channel: 'linkedin', to: THREAD_URL, linkedin: true },
-          { kind: 'compose', channel: 'email', to: 'sam@globex.example' },
+          { kind: 'call', channel: 'other', to: PHONE },
         ],
       }),
       reply: reply(),
     })
     const via = host.querySelector<HTMLSelectElement>('.sent-via select')!
-    await click(button(host, 'Email Sam'))
-    expect(via.value).toBe('email')
+    await click(button(host, 'Call Sam'))
+    expect(via.value).toBe('other')
     await click(button(host, 'Copy message'))
     const send = button(host, 'Send message')
     expect(send.getAttribute('href')).toBe(THREAD_URL)

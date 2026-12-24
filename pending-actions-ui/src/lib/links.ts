@@ -98,9 +98,9 @@ export function viewCommunicationsUrl(
 }
 
 /**
- * shawn.becker@spexture.com's Gmail account-switcher slot (the "u/1" in
- * https://mail.google.com/mail/u/1/...) — matches how Shawn already signs into
- * this account in Chrome, so compose opens from the right sender.
+ * The Gmail account-switcher slot (the "u/1" in https://mail.google.com/mail/u/1/...)
+ * used for Gmail searches and the last-resort compose window. It is not the
+ * Spexture mailbox, which is hosted outside Google.
  */
 const RECRUITER_REPLY_ACCOUNT_SLOT = 1
 
@@ -112,7 +112,62 @@ const RECRUITER_REPLY_ACCOUNT_SLOT = 1
  */
 const RECRUITER_REPLY_BCC = 'shawnbecker.recruiting@gmail.com'
 
-/** Gmail compose in the browser (Chrome) from the Spexture account, BCC'ing the tracked inbox. */
+/** The address every recruiter reply is sent from. */
+export const SPEXTURE_FROM = 'shawn.becker@spexture.com'
+
+export interface SentEmail {
+  from: string
+  to: string
+  attached: string[]
+  /** A copy was filed in the mailbox's Sent folder. */
+  filed: boolean
+  /** The message was logged on the lead. */
+  logged: boolean
+  logError?: string
+}
+
+/** Send a reply from the Spexture mailbox through mini1's API, which also logs it
+ * (REQUIREMENTS ROUTE-9). `logHref` is the Message sent? helper URL for this message. */
+export async function sendEmailFromPage(
+  email: { to: string; subject: string },
+  body: string,
+  opts: { logHref?: string; attachFolder?: string } = {},
+): Promise<SentEmail> {
+  let log: Record<string, string> | undefined
+  if (opts.logHref && isLoggedSendHref(opts.logHref)) {
+    const url = new URL(opts.logHref)
+    log = { scheme: url.protocol.replace(/:$/, '') }
+    url.searchParams.forEach((value, key) => {
+      log![key] = value
+    })
+  }
+  let payload: Partial<SentEmail> & { ok?: boolean; error?: string } = {}
+  let res: Response
+  try {
+    res = await fetch('/api/send-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to: email.to, subject: email.subject, body, attach_folder: opts.attachFolder, log }),
+    })
+    payload = (await res.json()) as typeof payload
+  } catch {
+    throw new Error('Could not reach mini1 to send the message. Nothing was sent.')
+  }
+  if (!res.ok || payload.ok === false) {
+    throw new Error(payload.error || 'The message was not sent.')
+  }
+  return {
+    from: payload.from || SPEXTURE_FROM,
+    to: payload.to || email.to,
+    attached: payload.attached || [],
+    filed: Boolean(payload.filed),
+    logged: Boolean(payload.logged),
+    logError: payload.logError,
+  }
+}
+
+/** Gmail compose in the browser. Spexture mail is not a Google account, so this
+ * window belongs to another address: the last resort, not the normal way to send. */
 export function gmailComposeUrl(to: string, subject: string, body: string): string {
   const params = new URLSearchParams({
     view: 'cm',
@@ -384,6 +439,8 @@ export interface SendRoute {
   prefilled: boolean
   /** A few words shown when the message cannot be filled in. */
   note?: string
+  /** Email routes: the page can send this itself from the Spexture mailbox (ROUTE-9). */
+  email?: { to: string; subject: string }
   /** True: the SendText helper confirms, sends and logs it — no Message sent click. */
   sendsAndLogs?: boolean
   href: (text: string) => string
@@ -416,8 +473,9 @@ export function sendRoutes(t: MessageTarget): SendRoute[] {
           button,
           how: 'email',
           to,
-          step: `Click "${button}". Gmail opens with To, Subject and the message filled in. Press Send.`,
+          step: `Click "${button}", check the recipient, then press Send now. It goes out from ${SPEXTURE_FROM}.`,
           prefilled: true,
+          email: { to, subject: plan.subject },
           href: (text) => gmailComposeUrl(to, plan.subject, text),
         }
       }
@@ -483,8 +541,9 @@ export function sendRoutes(t: MessageTarget): SendRoute[] {
           button,
           how: 'email',
           to,
-          step: `Click "${button}". Gmail opens with To, Subject and the message filled in. Press Send.`,
+          step: `Click "${button}", check the recipient, then press Send now. It goes out from ${SPEXTURE_FROM}.`,
           prefilled: true,
+          email: { to, subject: plan.subject },
           href: (text) => gmailComposeUrl(to, plan.subject, text),
         }
       }

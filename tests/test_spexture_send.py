@@ -1,0 +1,329 @@
+"""Sending a reply from the Spexture mailbox (pipeline/spexture_send.py).
+
+No test talks to a mail server: SMTP and IMAP are fakes that record what
+they were given.
+"""
+
+from __future__ import annotations
+
+import smtplib
+from pathlib import Path
+
+import pytest
+
+from job_tracker.email.imap_reader import ImapAccount
+from job_tracker.pipeline import spexture_send as ss
+from job_tracker.pipeline.logged_send import LoggedSendError
+from job_tracker.pipeline.models import JobConversation, JobLead, normalize_key
+from job_tracker.pipeline.store import add_job_conversation, connect, upsert_lead
+
+ACCOUNT = ImapAccount(host="imap.example.test", port=993, user="shawn.becker@spexture.com", password="pw")  # pragma: allowlist secret
+TO = "pat@globex.example"
+BODY = "Hi Pat,\n\nHappy to talk this week.\n\nBest,\nShawn"
+
+
+class FakeSmtp:
+    made: list["FakeSmtp"] = []
+    refuse: dict = {}
+    fail: Exception | None = None
+
+    def __init__(self, host, port, timeout=None):
+        self.where, self.logins, self.messages, self.rcpts, self.closed = (host, port), [], [], [], False
+        FakeSmtp.made.append(self)
+
+    def login(self, user, password):
+        self.logins.append((user, password))
+
+    def send_message(self, msg):
+        if FakeSmtp.fail:
+            raise FakeSmtp.fail
+        self.messages.append(msg.as_string())
+        self.rcpts.append((msg["To"], msg["Bcc"]))
+        return FakeSmtp.refuse
+
+    def quit(self):
+        self.closed = True
+        raise smtplib.SMTPServerDisconnected("gone")
+
+
+class FakeImap:
+    def __init__(self, status="OK"):
+        self.status, self.appended, self.logged_out = status, [], False
+
+    def append(self, folder, flags, when, raw):
+        self.appended.append((folder, flags, raw))
+        return self.status, [b""]
+
+    def logout(self):
+        self.logged_out = True
+
+
+@pytest.fixture(autouse=True)
+def _clean():
+    FakeSmtp.made, FakeSmtp.refuse, FakeSmtp.fail = [], {}, None
+    ss._recent.clear()
+    yield
+    ss._recent.clear()
+
+
+def _send(imap=None, **kw):
+    imap = imap or FakeImap()
+    result = ss.send_email(
+        kw.pop("to", TO), kw.pop("subject", "Re: Data Engineer"), kw.pop("body", BODY),
+        account=ACCOUNT, smtp=FakeSmtp, connect=lambda account: imap, **kw,
+    )  # fmt: skip
+    return result, imap
+
+
+def test_sends_from_the_spexture_address_with_a_blind_copy_and_files_a_sent_copy():
+    result, imap = _send()
+
+    (server,) = FakeSmtp.made
+    assert server.where == ("smtp.example.test", 465)
+    assert server.logins == [("shawn.becker@spexture.com", "pw")]
+    assert server.rcpts == [(TO, "shawnbecker.recruiting@gmail.com")]
+    assert "From: Shawn Becker <shawn.becker@spexture.com>" in server.messages[0]
+    assert server.closed
+    assert result == {"from": "shawn.becker@spexture.com", "to": TO, "attached": [], "filed": True}
+    folder, flags, raw = imap.appended[0]
+    assert (folder, flags) == ("INBOX.Sent", "(\\Seen)")
+    assert b"Bcc:" not in raw and b"Happy to talk this week." in raw
+    assert imap.logged_out
+
+
+def test_mail_server_can_be_overridden(monkeypatch):
+    monkeypatch.setenv("SPEXTURE_SMTP_HOST", "mail.example.test")
+    monkeypatch.setenv("SPEXTURE_SMTP_PORT", "2465")
+
+    assert ss.smtp_endpoint(ACCOUNT) == ("mail.example.test", 2465)
+
+
+def test_attachments_and_reply_reference_go_into_the_message(tmp_path):
+    resume = tmp_path / "Shawn_Becker_Resume_Globex.docx"
+    resume.write_bytes(b"docx bytes")
+    odd = tmp_path / "notes.zzunknown"
+    odd.write_bytes(b"x")
+
+    result, _ = _send(attachments=[resume, odd], in_reply_to="<abc@globex.example>")
+
+    sent = FakeSmtp.made[0].messages[0]
+    assert "In-Reply-To: <abc@globex.example>" in sent and "References: <abc@globex.example>" in sent
+    assert 'filename="Shawn_Becker_Resume_Globex.docx"' in sent
+    assert "application/octet-stream" in sent
+    assert result["attached"] == ["Shawn_Becker_Resume_Globex.docx", "notes.zzunknown"]
+
+
+@pytest.mark.parametrize(
+    ("kw", "error"),
+    [
+        ({"to": "pat@globex.example, other@x.example"}, "not one email address"),
+        ({"to": "shawn.becker@spexture.com"}, "one of your own addresses"),
+        ({"to": "scbboston@gmail.com"}, "one of your own addresses"),
+        ({"subject": "  "}, "needs a subject"),
+        ({"body": " \n"}, "Write the message first"),
+        ({"body": "x" * (ss.MAX_BODY_CHARS + 1)}, "too long"),
+    ],
+)
+def test_refuses_a_message_that_should_not_go(kw, error):
+    with pytest.raises(ss.SendEmailError, match=error):
+        _send(**kw)
+    assert FakeSmtp.made == []
+
+
+def test_refuses_the_same_message_twice_in_a_row_but_not_later():
+    clock = iter([1000.0, 1000.0, 1010.0, 1000.0 + ss.REPEAT_WINDOW_SECONDS + 1, 2000.0])
+    _send(clock=lambda: next(clock))
+
+    with pytest.raises(ss.SendEmailError, match="already sent"):
+        _send(clock=lambda: next(clock))
+    _send(clock=lambda: next(clock))
+
+    assert len(FakeSmtp.made) == 2
+
+
+def test_a_missing_mailbox_login_is_explained(monkeypatch):
+    monkeypatch.setattr(ss.ImapAccount, "from_env_if_configured", classmethod(lambda cls, prefix: None))
+
+    with pytest.raises(ss.SendEmailError, match="SPEXTURE_IMAP"):
+        ss.send_email(TO, "Re: role", BODY, smtp=FakeSmtp)
+
+
+def test_a_mail_server_error_means_not_sent_and_can_be_retried():
+    FakeSmtp.fail = smtplib.SMTPDataError(550, b"rejected")
+    with pytest.raises(ss.SendEmailError, match="did not accept"):
+        _send()
+
+    FakeSmtp.fail = None
+    _send()  # not counted as a repeat: the first one never went
+
+
+def test_a_refused_recipient_means_not_sent():
+    FakeSmtp.refuse = {TO: (550, b"no such user")}
+
+    with pytest.raises(ss.SendEmailError, match=f"refused {TO}"):
+        _send()
+
+
+@pytest.mark.parametrize("imap", [FakeImap(status="NO"), None])
+def test_a_sent_copy_that_cannot_be_filed_does_not_undo_the_send(imap):
+    def connect_(account):
+        if imap is None:
+            raise OSError("IMAP is down")
+        return imap
+
+    result = ss.send_email(TO, "Re: role", BODY, account=ACCOUNT, smtp=FakeSmtp, connect=connect_)
+
+    assert result["filed"] is False and len(FakeSmtp.made) == 1
+
+
+@pytest.mark.parametrize(
+    ("origin", "allowed"),
+    [
+        ("http://127.0.0.1:3174", True),
+        ("http://localhost:3174", True),
+        ("http://mini1.local:3174", True),
+        ("http://MINI1:3174", True),
+        ("http://extra.example:3174", True),
+        ("https://evil.example", False),
+        ("null", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_only_the_page_itself_may_ask_for_a_send(monkeypatch, origin, allowed):
+    monkeypatch.setattr(ss.socket, "gethostname", lambda: "mini1.local")
+    monkeypatch.setenv("PENDING_ACTIONS_ORIGIN_HOSTS", "extra.example")
+
+    assert ss.page_origin_allowed(origin) is allowed
+
+
+# --- apply_send_email: one Send click -----------------------------------------
+
+
+@pytest.fixture()
+def db(tmp_path: Path) -> Path:
+    path = tmp_path / "leads.db"
+    conn = connect(path)
+    upsert_lead(conn, JobLead(company="Globex", title="Data Engineer", source_message_id="s-globex", source_label="email"))
+    for when, rfc, channel in (
+        ("2026-12-01T10:00:00+00:00", "old@globex.example", "email"),
+        ("2026-12-05T10:00:00+00:00", "<new@globex.example>", "email"),
+        ("2026-12-06T10:00:00+00:00", "<li@linkedin.example>", "linkedin"),
+    ):
+        add_job_conversation(
+            conn,
+            JobConversation(
+                job_key=normalize_key("Globex", "Data Engineer"), message_id=f"in-{rfc}", channel=channel,
+                direction="inbound", summary="hi", occurred_at=when, body_text="hi", rfc_message_id=rfc,
+            ),  # fmt: skip
+        )
+    conn.commit()
+    conn.close()
+    return path
+
+
+def _recorder():
+    calls = []
+
+    def send(to, subject, body, **kw):
+        calls.append({"to": to, "subject": subject, "body": body, **kw})
+        return {"from": "shawn.becker@spexture.com", "to": to, "attached": [p.name for p in kw["attachments"]], "filed": True}
+
+    return calls, send
+
+
+def test_send_click_sends_then_logs_and_threads_under_the_newest_email(db):
+    calls, send = _recorder()
+    logged = []
+    fields = {"to": TO, "subject": "Re: Data Engineer", "body": BODY, "log": {"scheme": "leadstatus", "key": "globex::data engineer"}}
+
+    result = ss.apply_send_email(db, fields, send=send, log=lambda d, f: logged.append(f) or "logged ok")
+
+    assert calls[0]["in_reply_to"] == "<new@globex.example>" and calls[0]["attachments"] == []
+    assert logged == [fields["log"]]
+    assert result["logged"] is True and result["detail"] == "logged ok"
+
+
+def test_a_page_send_is_logged_as_email_whatever_route_the_card_showed(db):
+    _, send = _recorder()
+    logged = []
+    for log in ({"scheme": "leadstatus", "key": "globex::data engineer", "sent_channel": "linkedin"},
+                {"scheme": "decline", "key": "globex::data engineer", "channel": "linkedin"}):  # fmt: skip
+        ss.apply_send_email(db, {"to": TO, "subject": "s", "body": BODY, "log": log}, send=send, log=lambda d, f: logged.append(f))
+
+    assert logged[0]["sent_channel"] == "email" and "channel" not in logged[0]
+    assert logged[1]["channel"] == "email" and "sent_channel" not in logged[1]
+
+
+def test_send_click_without_a_lead_sends_with_no_reference_and_no_log(db):
+    calls, send = _recorder()
+
+    result = ss.apply_send_email(db, {"to": TO, "subject": "Hello", "body": BODY}, send=send)
+
+    assert calls[0]["in_reply_to"] == "" and result["logged"] is False and "logError" not in result
+
+
+def test_a_lead_with_no_usable_message_id_sends_without_a_reference(db):
+    conn = connect(db)
+    conn.execute("UPDATE job_conversations SET rfc_message_id = 'not an id' WHERE channel = 'email'")
+    conn.commit()
+    conn.close()
+    calls, send = _recorder()
+
+    ss.apply_send_email(db, {"to": TO, "subject": "Re", "body": BODY, "log": {"key": "globex::data engineer"}}, send=send, log=lambda d, f: "")
+
+    assert calls[0]["in_reply_to"] == ""
+
+
+def test_a_bare_message_id_gets_its_brackets(db):
+    conn = connect(db)
+    conn.execute("DELETE FROM job_conversations WHERE rfc_message_id = '<new@globex.example>'")
+    conn.commit()
+    conn.close()
+
+    assert ss._reply_reference(db, "globex::data engineer") == "<old@globex.example>"
+
+
+def test_a_sent_message_that_cannot_be_logged_says_so(db):
+    _, send = _recorder()
+
+    def log(d, f):
+        raise LoggedSendError("Message sent needs a lead and a status.")
+
+    result = ss.apply_send_email(db, {"to": TO, "subject": "Re", "body": BODY, "log": {"scheme": "leadstatus"}}, send=send, log=log)
+
+    assert result["logged"] is False and result["logError"] == "Message sent needs a lead and a status."
+
+
+def test_send_click_attaches_the_package(db, tmp_path, monkeypatch):
+    resume = tmp_path / "Shawn_Becker_Resume_Globex.docx"
+    resume.write_bytes(b"x")
+    monkeypatch.setattr(ss, "package_attachments", lambda folder: [resume])
+    calls, send = _recorder()
+
+    result = ss.apply_send_email(db, {"to": TO, "subject": "Re", "body": BODY, "attach_folder": str(tmp_path)}, send=send)
+
+    assert calls[0]["attachments"] == [resume] and result["attached"] == [resume.name]
+
+
+@pytest.mark.parametrize(
+    ("found", "error"),
+    [([], "no résumé or cover letter"), (ValueError("not a package folder"), "Could not attach the résumé: not a package folder")],
+)
+def test_send_click_stops_when_the_package_cannot_be_attached(db, monkeypatch, found, error):
+    def attachments(folder):
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    monkeypatch.setattr(ss, "package_attachments", attachments)
+    calls, send = _recorder()
+
+    with pytest.raises(ss.SendEmailError, match=error):
+        ss.apply_send_email(db, {"to": TO, "subject": "Re", "body": BODY, "attach_folder": "/x"}, send=send)
+    assert calls == []
+
+
+def test_send_click_rejects_a_log_that_is_not_fields(db):
+    with pytest.raises(ss.SendEmailError, match="Send the message fields"):
+        ss.apply_send_email(db, {"to": TO, "subject": "Re", "body": BODY, "log": "leadstatus"})

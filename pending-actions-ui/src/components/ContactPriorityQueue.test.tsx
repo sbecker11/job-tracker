@@ -15,6 +15,7 @@ import {
   cleanup,
   click,
   findButton,
+  flush,
   jsonResponse,
   mount,
   OFFICE_URL,
@@ -1500,14 +1501,15 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
     expect(writeText).toHaveBeenCalledWith(DRAFT)
     expect(followed).toEqual([THREAD_URL])
 
+    // The main route is email: the page sends it itself after a confirm step.
     await copyMessage(steps)
-    const main = new URL(href(button(steps, 'Send message'))!)
-    expect(main.hostname).toBe('mail.google.com')
-    expect(main.searchParams.get('to')).toBe('pat@acme.example')
-    expect(main.searchParams.get('body')).toBe(DRAFT)
+    await click(button(steps, 'Send message'))
+    expect(steps.querySelector('.send-confirm')?.textContent).toContain(
+      'Send this message to pat@acme.example from shawn.becker@spexture.com?',
+    )
   })
 
-  it('fills in a secondary email route with the edited reply and copies nothing for it', async () => {
+  it('makes a secondary email route the main one, sent from the page with the edited reply', async () => {
     const plan = replyPlan({
       channel: 'linkedin',
       recipient: recipient({ email: 'pat@acme.example', threadUrl: THREAD_URL }),
@@ -1522,12 +1524,28 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
     const steps = detail(rows(host)[0])!
     await type(replyBox(steps)!, 'Hi Pat,\n\nTuesday works.')
     const email = button(steps, 'Email Pat')
-    const url = new URL(href(email)!)
-    expect(url.searchParams.get('to')).toBe('pat@acme.example')
-    expect(url.searchParams.get('su')).toBe('RE: Contract role')
-    expect(url.searchParams.get('body')).toBe('Hi Pat,\n\nTuesday works.')
+    expect(email.tagName).toBe('BUTTON')
     await click(email)
     expect(writeText).not.toHaveBeenCalled()
+    expect(findButton(steps, 'Email Pat')).toBeUndefined()
+    expect(steps.querySelector('.send-how')?.textContent).toBe('sends from shawn.becker@spexture.com')
+    // The LinkedIn thread it replaced is now the secondary link.
+    expect(steps.querySelector<HTMLAnchorElement>('.secondary-actions a')?.getAttribute('href')).toBe(THREAD_URL)
+
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({ ok: true, from: 'shawn.becker@spexture.com', to: 'pat@acme.example', attached: [], filed: true, logged: true }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    await copyMessage(steps)
+    await click(button(steps, 'Send message'))
+    await click(button(steps, 'Send now'))
+    await flush()
+    const posted = fetchMock.mock.calls.find(([url]) => url === '/api/send-email')!
+    expect(JSON.parse(posted[1].body)).toMatchObject({
+      to: 'pat@acme.example',
+      subject: 'RE: Contract role',
+      body: 'Hi Pat,\n\nTuesday works.',
+    })
   })
 
   it('copies nothing for a paste-in route when there is no reply text', async () => {
@@ -1707,10 +1725,19 @@ describe('ContactPriorityQueue steps for Send résumé', () => {
     await type(replyBox(steps)!, edited)
     expect(replyBox(steps)!.getAttribute('rows')).toBe('6')
     await copyMessage(steps)
-    const url = new URL(href(button(steps, 'Send message'))!)
-    expect(url.searchParams.get('to')).toBe('sam@globex.example')
-    expect(url.searchParams.get('su')).toBe('RE: Globex ML Engineer')
-    expect(url.searchParams.get('body')).toBe(edited)
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({ ok: true, from: 'shawn.becker@spexture.com', to: 'sam@globex.example', attached: [], filed: true, logged: true }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    await click(button(steps, 'Send message'))
+    await click(button(steps, 'Send now'))
+    await flush()
+    const posted = fetchMock.mock.calls.find(([url]) => url === '/api/send-email')!
+    expect(JSON.parse(posted[1].body)).toMatchObject({
+      to: 'sam@globex.example',
+      subject: 'RE: Globex ML Engineer',
+      body: edited,
+    })
   })
 
   it('writes a quality fix back into the message', async () => {
