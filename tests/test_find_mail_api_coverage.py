@@ -523,7 +523,8 @@ def test_api_defaults_to_loopback_only():
 
 # --- POST /api/send-email ---------------------------------------------------
 
-_PAGE = {"Content-Type": "application/json", "Origin": "http://127.0.0.1:3174"}
+# As the page's own server passes it on: Host is the page's address, equal to Origin.
+_PAGE = {"Content-Type": "application/json", "Origin": "http://127.0.0.1:3174", "Host": "127.0.0.1:3174"}
 _MAIL = {"to": "pat@globex.example", "subject": "Re: Data Engineer", "body": "Hi Pat"}
 
 
@@ -552,9 +553,13 @@ def test_send_email_sends_through_the_spexture_mailbox_and_reports_the_result(ap
 @pytest.mark.parametrize(
     "headers",
     [
-        {"Content-Type": "application/json", "Origin": "https://evil.example"},
-        {"Content-Type": "application/json"},
-        {"Content-Type": "text/plain", "Origin": "http://127.0.0.1:3174"},
+        {**_PAGE, "Origin": "https://evil.example"},
+        {**_PAGE, "Origin": "http://127.0.0.1:8080"},  # another page on this machine
+        {"Content-Type": "application/json", "Origin": "http://127.0.0.1:3174"},  # posted straight to the API
+        {"Content-Type": "application/json", "Host": "127.0.0.1:3174"},
+        {**_PAGE, "Content-Type": "text/plain"},
+        # A type another site can send without the browser asking first.
+        {**_PAGE, "Content-Type": "text/plain; x=application/json"},
     ],
 )
 def test_send_email_refuses_anything_but_the_page_itself(api, monkeypatch, headers):
@@ -572,6 +577,26 @@ def test_send_email_rejects_a_bad_request(api, monkeypatch, body):
     status, result, _ = _post_send(api, body)
 
     assert (status, result) == (400, {"ok": False, "error": "Send the message fields."})
+
+
+def test_send_email_accepts_json_with_a_charset(api, monkeypatch):
+    monkeypatch.setattr(api.module, "apply_send_email", lambda db_path, fields: {"to": fields["to"], "logged": True})
+
+    status, result, _ = _post_send(api, _MAIL, {**_PAGE, "Content-Type": "Application/JSON; charset=utf-8"})
+
+    assert status == 200 and result["ok"] is True
+
+
+def test_send_email_answers_even_when_something_unexpected_breaks(api, monkeypatch):
+    def crash(db_path, fields):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(api.module, "apply_send_email", crash)
+
+    status, result, _ = _post_send(api, _MAIL)
+
+    assert status == 500 and result["ok"] is False
+    assert result["error"] == "Something failed while sending (RuntimeError). Check the Spexture Sent folder before sending again."
 
 
 def test_send_email_reports_why_a_message_did_not_go(api, monkeypatch):

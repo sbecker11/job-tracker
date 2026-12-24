@@ -313,6 +313,7 @@ describe('sendEmailFromPage', () => {
       filed: true,
       logged: true,
       logError: undefined,
+      warning: undefined,
     })
   })
 
@@ -330,6 +331,7 @@ describe('sendEmailFromPage', () => {
       filed: false,
       logged: false,
       logError: 'no lead',
+      warning: undefined,
     })
   })
 
@@ -341,9 +343,18 @@ describe('sendEmailFromPage', () => {
     await expect(sendEmailFromPage(EMAIL, 'Hi')).rejects.toThrow('The message was not sent.')
   })
 
-  it('says nothing was sent when mini1 cannot be reached', async () => {
+  it('does not claim nothing was sent when no answer comes back', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
-    await expect(sendEmailFromPage(EMAIL, 'Hi')).rejects.toThrow('Could not reach mini1 to send the message. Nothing was sent.')
+    await expect(sendEmailFromPage(EMAIL, 'Hi')).rejects.toThrow('No answer from mini1. Check the Spexture Sent folder before sending again.')
+
+    const unreadable = { ok: false, status: 502, json: async () => Promise.reject(new Error('not json')) } as unknown as Response
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(unreadable))
+    await expect(sendEmailFromPage(EMAIL, 'Hi')).rejects.toThrow('No answer from mini1. Check the Spexture Sent folder before sending again.')
+  })
+
+  it('passes on a warning about a message that did go', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ ok: true, logged: true, filed: true, warning: 'The mail server refused the copy to x@example.test.' })))
+    expect((await sendEmailFromPage(EMAIL, 'Hi')).warning).toBe('The mail server refused the copy to x@example.test.')
   })
 })
 

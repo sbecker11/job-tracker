@@ -553,7 +553,7 @@ describe('MessageActions: sending an email from the page', () => {
     await click(button(host, 'Send now'))
     await flush()
     expect(host.querySelector('.send-confirm .quality-review')?.textContent).toBe(
-      'Could not reach mini1 to send the message. Nothing was sent.',
+      'No answer from mini1. Check the Spexture Sent folder before sending again.',
     )
 
     await click(button(host, 'Send now'))
@@ -571,9 +571,73 @@ describe('MessageActions: sending an email from the page', () => {
     await click(button(host, 'Send now'))
     await flush()
 
-    expect(host.textContent).toContain(
-      'Sent to sam@globex.example from shawn.becker@spexture.com. It was not logged on the lead: Message sent needs a lead and a status. No copy was filed in the Sent folder.',
+    expect(host.querySelector('p.quality-review')?.textContent).toBe(
+      'Sent to sam@globex.example from shawn.becker@spexture.com. It was not logged on the lead: Message sent needs a lead and a status. No copy was filed in the Sent folder. Click "Message sent?" to log it.',
     )
+  })
+
+  it('when the send was not logged, keeps the card and leaves Message sent? to log it by hand', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ...SENT, logged: false, logError: 'database is locked' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const onMessageSent = vi.fn()
+    const host = await ready({ onMessageSent })
+    await click(button(host, 'Send message'))
+    await click(button(host, 'Send now'))
+    await flush()
+
+    // The lead is not marked done, and the mail cannot be sent a second time.
+    expect(onMessageSent).not.toHaveBeenCalled()
+    expect(button(host, 'Send message').title).toBe('Already sent')
+    expect(host.querySelector('.send-confirm')).toBeNull()
+
+    fetchMock.mockResolvedValue(jsonResponse({ ok: true }))
+    await click(button(host, 'Message sent?'))
+    await flush()
+    expect(fetchMock.mock.calls.at(-1)![0]).toBe('/api/message-sent')
+    expect(onMessageSent).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('p.quality-ok')?.textContent).toContain('Sent to sam@globex.example')
+  })
+
+  it('an edit after the confirm step opened closes it until the message is checked again', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(SENT))
+    vi.stubGlobal('fetch', fetchMock)
+    const host = await ready()
+    await click(button(host, 'Send message'))
+    expect(host.querySelector('.send-confirm')).not.toBeNull()
+
+    await type(area(host), `${CLEAN} `)
+    expect(host.querySelector('.send-confirm')).toBeNull()
+    expect(button(host, 'Send message').tagName).toBe('SPAN')
+
+    // Copying again does not reopen it: Send message must be pressed again.
+    await click(button(host, 'Copy message'))
+    expect(host.querySelector('.send-confirm')).toBeNull()
+    expect(sendCalls(fetchMock)).toEqual([])
+  })
+
+  it('sends once when Send now is pressed twice before the first answer', async () => {
+    let answer: (r: Response) => void = () => {}
+    const fetchMock = vi.fn().mockReturnValue(new Promise<Response>((resolve) => (answer = resolve)))
+    vi.stubGlobal('fetch', fetchMock)
+    const host = await ready()
+    await click(button(host, 'Send message'))
+    const now = button(host, 'Send now')
+    now.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    now.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    answer(jsonResponse(SENT))
+    await flush()
+
+    expect(sendCalls(fetchMock)).toHaveLength(1)
+  })
+
+  it('shows a warning about a message that did go', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ ...SENT, warning: 'The mail server refused the copy to x@example.test.' })))
+    const host = await ready()
+    await click(button(host, 'Send message'))
+    await click(button(host, 'Send now'))
+    await flush()
+
+    expect(host.textContent).toContain('The mail server refused the copy to x@example.test.')
   })
 
   it('reports a send that was not logged even with no reason given', async () => {

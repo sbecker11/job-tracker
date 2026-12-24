@@ -7,6 +7,7 @@ they were given.
 from __future__ import annotations
 
 import smtplib
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -131,7 +132,7 @@ def test_refuses_a_message_that_should_not_go(kw, error):
 
 
 def test_refuses_the_same_message_twice_in_a_row_but_not_later():
-    clock = iter([1000.0, 1000.0, 1010.0, 1000.0 + ss.REPEAT_WINDOW_SECONDS + 1, 2000.0])
+    clock = iter([1000.0, 1010.0, 1000.0 + ss.REPEAT_WINDOW_SECONDS + 1])
     _send(clock=lambda: next(clock))
 
     with pytest.raises(ss.SendEmailError, match="already sent"):
@@ -157,11 +158,42 @@ def test_a_mail_server_error_means_not_sent_and_can_be_retried():
     _send()  # not counted as a repeat: the first one never went
 
 
-def test_a_refused_recipient_means_not_sent():
+def test_a_refused_recipient_means_not_sent_and_can_be_retried():
     FakeSmtp.refuse = {TO: (550, b"no such user")}
 
     with pytest.raises(ss.SendEmailError, match=f"refused {TO}"):
         _send()
+
+    FakeSmtp.refuse = {}
+    _send()  # not counted as a repeat
+
+
+def test_a_refused_blind_copy_is_still_a_sent_message():
+    FakeSmtp.refuse = {"shawnbecker.recruiting@gmail.com": (452, b"too many recipients")}
+
+    result, imap = _send()
+
+    # The recruiter has it: report it sent, file it, and refuse a second copy.
+    assert result["warning"] == "The mail server refused the copy to shawnbecker.recruiting@gmail.com."
+    assert result["filed"] is True and len(imap.appended) == 1
+    with pytest.raises(ss.SendEmailError, match="already sent"):
+        _send()
+
+
+def test_an_identical_request_arriving_while_the_first_is_going_out_is_refused():
+    second = []
+
+    class SlowSmtp(FakeSmtp):
+        def send_message(self, msg):
+            # A second click lands while this one is still talking to the server.
+            with pytest.raises(ss.SendEmailError, match="already sent"):
+                ss.send_email(TO, "Re: Data Engineer", BODY, account=ACCOUNT, smtp=FakeSmtp, connect=lambda a: FakeImap())
+            second.append("refused")
+            return super().send_message(msg)
+
+    ss.send_email(TO, "Re: Data Engineer", BODY, account=ACCOUNT, smtp=SlowSmtp, connect=lambda a: FakeImap())
+
+    assert second == ["refused"] and len(FakeSmtp.made) == 1
 
 
 @pytest.mark.parametrize("imap", [FakeImap(status="NO"), None])
@@ -177,24 +209,39 @@ def test_a_sent_copy_that_cannot_be_filed_does_not_undo_the_send(imap):
 
 
 @pytest.mark.parametrize(
-    ("origin", "allowed"),
+    ("origin", "host", "allowed"),
     [
-        ("http://127.0.0.1:3174", True),
-        ("http://localhost:3174", True),
-        ("http://mini1.local:3174", True),
-        ("http://MINI1:3174", True),
-        ("http://extra.example:3174", True),
-        ("https://evil.example", False),
-        ("null", False),
-        ("", False),
-        (None, False),
+        # The page, under each address it is served at.
+        ("http://127.0.0.1:3174", "127.0.0.1:3174", True),
+        ("http://localhost:3174", "localhost:3174", True),
+        ("http://mini1.local:3174", "mini1.local:3174", True),
+        ("http://MINI1:3174", "mini1:3174", True),
+        ("http://studio.local:3174", "studio.local:3174", True),  # this machine's own name
+        ("http://mini1.local", "mini1.local", True),  # through the port-80 redirect
+        ("http://192.168.1.20:3174", "192.168.1.20:3174", True),  # by address from another Mac
+        ("http://[::1]:3174", "[::1]:3174", True),
+        ("http://extra.example:3174", "extra.example:3174", True),
+        ("http://lan.example:3174", "lan.example:3174", True),
+        # Another page on this machine: posting to the page's server, or straight to the API.
+        ("http://localhost:8080", "localhost:3174", False),
+        ("http://127.0.0.1:5000", "127.0.0.1:3175", False),
+        ("http://mini1:9999", "mini1:3174", False),
+        # A foreign name pointed at this machine.
+        ("http://evil.example:3175", "evil.example:3175", False),
+        ("https://evil.example", "127.0.0.1:3175", False),
+        ("file://localhost/x.html", "localhost", False),
+        ("http://localhost:3174", None, False),
+        ("null", "127.0.0.1:3175", False),
+        ("", "127.0.0.1:3175", False),
+        (None, "127.0.0.1:3175", False),
     ],
 )
-def test_only_the_page_itself_may_ask_for_a_send(monkeypatch, origin, allowed):
-    monkeypatch.setattr(ss.socket, "gethostname", lambda: "mini1.local")
+def test_only_the_page_itself_may_ask_for_a_send(monkeypatch, origin, host, allowed):
+    monkeypatch.setattr(ss.socket, "gethostname", lambda: "studio.local")
     monkeypatch.setenv("PENDING_ACTIONS_ORIGIN_HOSTS", "extra.example")
+    monkeypatch.setenv("PENDING_ACTIONS_UI_ALLOWED_HOSTS", "lan.example")
 
-    assert ss.page_origin_allowed(origin) is allowed
+    assert ss.page_origin_allowed(origin, host) is allowed
 
 
 # --- apply_send_email: one Send click -----------------------------------------
@@ -293,6 +340,31 @@ def test_a_sent_message_that_cannot_be_logged_says_so(db):
     result = ss.apply_send_email(db, {"to": TO, "subject": "Re", "body": BODY, "log": {"scheme": "leadstatus"}}, send=send, log=log)
 
     assert result["logged"] is False and result["logError"] == "Message sent needs a lead and a status."
+
+
+def test_a_sent_message_whose_log_crashes_is_still_reported_as_sent(db):
+    _, send = _recorder()
+
+    def log(d, f):
+        raise sqlite3.OperationalError("database is locked")
+
+    result = ss.apply_send_email(db, {"to": TO, "subject": "Re", "body": BODY, "log": {"scheme": "leadstatus"}}, send=send, log=log)
+
+    assert result["to"] == TO and result["logged"] is False
+    assert result["logError"] == "OperationalError: database is locked"
+
+
+def test_a_database_that_cannot_be_read_does_not_stop_the_send(db, monkeypatch):
+    calls, send = _recorder()
+
+    def locked(path):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(ss, "db_connect", locked)
+
+    ss.apply_send_email(db, {"to": TO, "subject": "Re", "body": BODY, "log": {"key": "globex::data engineer"}}, send=send, log=lambda d, f: "")
+
+    assert calls[0]["in_reply_to"] == ""
 
 
 def test_send_click_attaches_the_package(db, tmp_path, monkeypatch):

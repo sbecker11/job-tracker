@@ -87,7 +87,12 @@ export function MessageActions({
   const [logError, setLogError] = useState('')
   const [packageAt, setPackageAt] = useState('')
   const [packageNote, setPackageNote] = useState('')
-  const [confirming, setConfirming] = useState(false)
+  // The text the confirm step was opened for: an edit closes it, so nothing
+  // goes out that the quality check has not seen.
+  const [confirmFor, setConfirmFor] = useState<string | null>(null)
+  // Sent from the page, whether or not it could be logged: never send it twice.
+  const [emailed, setEmailed] = useState(false)
+  const sendingRef = useRef(false)
   const [attach, setAttach] = useState(false)
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState('')
@@ -189,10 +194,12 @@ export function MessageActions({
   const openConfirm = () => {
     setAttach(Boolean(packageFolder) && mentionsAttachment)
     setSendError('')
-    setConfirming(true)
+    setConfirmFor(text)
   }
+  const confirming = copied && confirmFor === text && !emailed
   const sendNow = () => {
-    if (!direct || sending) return
+    if (!direct || !confirming || sendingRef.current) return
+    sendingRef.current = true
     setSending(true)
     setSendError('')
     void sendEmailFromPage(direct, text, { logHref: messageSentHref, attachFolder: attach ? packageFolder : undefined })
@@ -202,14 +209,21 @@ export function MessageActions({
         let note = `${parts.join(' ')}.`
         if (!sent.logged) note += ` It was not logged on the lead${sent.logError ? `: ${sent.logError}` : '.'}`
         if (!sent.filed) note += ' No copy was filed in the Sent folder.'
+        if (sent.warning) note += ` ${sent.warning}`
+        if (!sent.logged) note += ' Click "Message sent?" to log it.'
         setSendNote(note)
-        setConfirming(false)
-        logMessage()
+        setConfirmFor(null)
+        setEmailed(true)
+        // Not logged: the card stays as it is, with Message sent? to log it by hand.
+        if (sent.logged) logMessage()
       })
       .catch((err: unknown) => {
         setSendError(err instanceof Error ? err.message : 'The message was not sent.')
       })
-      .finally(() => setSending(false))
+      .finally(() => {
+        sendingRef.current = false
+        setSending(false)
+      })
   }
 
   const sendHref = route ? (route.sendsAndLogs ? selfLogHref || '' : route.href(text)) : ''
@@ -232,12 +246,12 @@ export function MessageActions({
           {copied ? 'Copied ✓' : 'Copy message'}
         </button>
         {direct ? (
-          copied && !messageSent ? (
+          copied && !messageSent && !emailed ? (
             <button type="button" className="btn" onClick={openConfirm} title={route?.step}>
               Send message
             </button>
           ) : (
-            <span className="btn disabled" title={messageSent ? 'Already sent' : 'Copy the message first'}>
+            <span className="btn disabled" title={messageSent || emailed ? 'Already sent' : 'Copy the message first'}>
               Send message
             </span>
           )
@@ -350,13 +364,17 @@ export function MessageActions({
             <button type="button" className="btn primary" disabled={sending} onClick={sendNow}>
               {sending ? 'Sending…' : 'Send now'}
             </button>
-            <button type="button" className="btn link muted" disabled={sending} onClick={() => setConfirming(false)}>
+            <button type="button" className="btn link muted" disabled={sending} onClick={() => setConfirmFor(null)}>
               Cancel
             </button>
           </div>
         </div>
       )}
-      {sendNote && <p className="quality-ok">{sendNote}</p>}
+      {sendNote && (
+        <p className={emailed && !messageSent ? 'quality-review' : 'quality-ok'} role="status">
+          {sendNote}
+        </p>
+      )}
       {review && review.length === 0 && copied && <p className="quality-ok">Quality check passed ✓ — copied.</p>}
       {copyFailed && !copied && (
         <p className="quality-review" role="status">

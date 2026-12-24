@@ -124,6 +124,8 @@ export interface SentEmail {
   /** The message was logged on the lead. */
   logged: boolean
   logError?: string
+  /** It went, with a problem worth knowing (the blind copy was refused, say). */
+  warning?: string
 }
 
 /** Send a reply from the Spexture mailbox through mini1's API, which also logs it
@@ -151,7 +153,8 @@ export async function sendEmailFromPage(
     })
     payload = (await res.json()) as typeof payload
   } catch {
-    throw new Error('Could not reach mini1 to send the message. Nothing was sent.')
+    // No usable answer: it may have gone before the connection dropped.
+    throw new Error('No answer from mini1. Check the Spexture Sent folder before sending again.')
   }
   if (!res.ok || payload.ok === false) {
     throw new Error(payload.error || 'The message was not sent.')
@@ -163,6 +166,7 @@ export async function sendEmailFromPage(
     filed: Boolean(payload.filed),
     logged: Boolean(payload.logged),
     logError: payload.logError,
+    warning: payload.warning,
   }
 }
 

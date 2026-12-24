@@ -162,10 +162,11 @@ class FindMailHandler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True, "detail": detail})
             return
         if path in {"/api/send-email", "/send-email"}:
-            # Sends real mail: only the page itself may ask, and only as JSON
-            # (a form post from another site cannot set that content type).
-            is_json = "application/json" in (self.headers.get("Content-Type") or "").lower()
-            if not is_json or not page_origin_allowed(self.headers.get("Origin")):
+            # Sends real mail: only the page itself may ask, and only as JSON.
+            # The media type must be exactly JSON: another site can post
+            # "text/plain; x=application/json" without the browser asking first.
+            is_json = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() == "application/json"
+            if not is_json or not page_origin_allowed(self.headers.get("Origin"), self.headers.get("Host")):
                 self._send(403, {"ok": False, "error": "Sending is only allowed from the Pending Actions page."}, cross_origin=False)
                 return
             raw, err = self._read_body()
@@ -180,6 +181,11 @@ class FindMailHandler(BaseHTTPRequestHandler):
                 result = apply_send_email(self.db_path, fields)
             except SendEmailError as exc:
                 self._send(400, {"ok": False, "error": str(exc)}, cross_origin=False)
+                return
+            except Exception as exc:
+                # Unknown whether it went: say so, so the page does not claim either way.
+                error = f"Something failed while sending ({type(exc).__name__}). Check the Spexture Sent folder before sending again."
+                self._send(500, {"ok": False, "error": error}, cross_origin=False)
                 return
             self._send(200, {"ok": True, **result}, cross_origin=False)
             return
