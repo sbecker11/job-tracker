@@ -2395,6 +2395,18 @@ def is_non_lead_forward(to_address: str) -> bool:
     return any(tag in to for tag in NON_LEAD_TAGS)
 
 
+# Hub plus-address tag for a posting Shawn sends in himself (2026-12-24).
+# Mail to it is his pick even without a "Fwd:" subject: a posting pasted
+# into a new message has no forward prefix, and was being skipped as his
+# own outbound mail.
+LEAD_PICK_TAG = "+leads@"
+
+
+def is_lead_pick(to_address: str) -> bool:
+    """True for mail sent to the hub's +leads tag (REQUIREMENTS ING-1f)."""
+    return LEAD_PICK_TAG in (to_address or "").lower()
+
+
 def is_self_forward(from_address: str, subject: str) -> bool:
     """A posting Shawn forwarded to himself ("Fwd:", "FW:") — his pick
     (REQUIREMENTS ING-1c), never a reply."""

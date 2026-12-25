@@ -124,6 +124,7 @@ from job_tracker.pipeline.store import (
     connect,
     find_matching_job,
     is_communication_seen,
+    is_lead_pick,
     is_own_sent_message,
     is_non_lead_forward,
     is_self_forward,
@@ -487,7 +488,10 @@ def main(argv: list[str] | None = None) -> int:
                 # Category label). scan_communications --include-sent logs it
                 # as outbound; it is never a recruiter reply (REQUIREMENTS ING-1).
                 # His forwards still go through triage.
-                if is_own_sent_message(message.from_address, message.subject):
+                # A posting he pasted into mail to +leads is input (ING-1f).
+                if is_own_sent_message(message.from_address, message.subject) and not is_lead_pick(
+                    message.to_address
+                ):
                     print(f"\n[OWN] {message.subject}  <{message.from_address}>  ({message_id}) — your own message, skipped")
                     skipped_already_processed += 1
                     continue

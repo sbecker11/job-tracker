@@ -8,6 +8,7 @@ from job_tracker.cli import triage_recruiter_inbox as triage_cli
 from job_tracker.pipeline.models import UnmatchedMessage
 from job_tracker.pipeline.store import (
     connect,
+    is_lead_pick,
     is_non_lead_forward,
     list_unmatched_messages,
     record_unmatched_message,
@@ -51,3 +52,17 @@ def test_rows_parked_before_the_rule_are_hidden(tmp_path):
 def test_triage_query_skips_political_and_github_mail():
     assert "-label:Category/political" in triage_cli.DEFAULT_QUERY
     assert "-label:Category/github_error" in triage_cli.DEFAULT_QUERY
+
+
+@pytest.mark.parametrize(
+    "to, expected",
+    [
+        ("shawnbecker.recruiting+leads@gmail.com", True),
+        ("Shawn <ShawnBecker.Recruiting+Leads@gmail.com>", True),
+        (POLITICAL, False),
+        ("shawnbecker.recruiting@gmail.com", False),
+        ("", False),
+    ],
+)
+def test_mail_to_the_leads_tag_is_a_pick(to, expected):
+    assert is_lead_pick(to) is expected
