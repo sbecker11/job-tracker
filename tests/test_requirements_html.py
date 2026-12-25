@@ -24,6 +24,12 @@ def test_every_rule_row_is_rendered():
     assert codes and all(f'id="{c}"' in page for c in codes)
 
 
+def test_a_rule_id_ending_in_a_letter_is_rendered():
+    md = "## Intake\n| ING-1 | first | test: `test_x.py` | OK |\n| ING-1b | second | test: `test_x.py` | OK |\n"
+    page = rr.render(md)
+    assert 'id="ING-1"' in page and 'id="ING-1b"' in page
+
+
 def test_status_and_inline_markup():
     assert rr.status_kind("**BROKEN** — x") == "BROKEN"
     assert rr.status_kind("OK (2026-10-22)") == "OK"

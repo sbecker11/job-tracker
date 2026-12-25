@@ -23,7 +23,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SOURCE = REPO_ROOT / "docs" / "REQUIREMENTS.md"
 OUTPUT = REPO_ROOT / "docs" / "requirements.html"
 
-_RULE_ROW_RE = re.compile(r"^\|\s*([A-Z]+-\d+)\s*\|(.*)\|(.*)\|(.*)\|\s*$")
+# A rule id may end in a letter (ING-1b … ING-1f); without it those rows were left off the page.
+_RULE_ROW_RE = re.compile(r"^\|\s*([A-Z]+-\d+[a-z]?)\s*\|(.*)\|(.*)\|(.*)\|\s*$")
 _SECTION_RE = re.compile(r"^##\s+(.+?)\s*$")
 _TEST_FILE_RE = re.compile(r"\b(test_[\w]+\.py)\b")
 
