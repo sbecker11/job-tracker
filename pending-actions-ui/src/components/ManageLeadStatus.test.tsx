@@ -168,6 +168,7 @@ describe('Manage lead toggle', () => {
   it.each([
     ['skipped:no_response', 'Closed - no recruiter response'],
     ['skipped:not_interested', 'Closed - not interested'],
+    ['skipped:position_filled', 'Closed - position filled'],
   ])('closes a lead with %s as skipped, with that reason', async (value, reason) => {
     const onApplied = vi.fn()
     const { host } = await mount(<ManageLeadStatus normalizedKey={KEY} onApplied={onApplied} />)
@@ -228,6 +229,7 @@ describe('Manage lead toggle', () => {
       'Closed - skipped',
       'Closed - no recruiter response',
       'Closed - not interested',
+      'Closed - position filled',
       'Deleted',
     ])
     await rerender(<ManageLeadStatus normalizedKey={KEY} currentStatus="on_hold" />)

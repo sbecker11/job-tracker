@@ -46,6 +46,7 @@ export const LEAD_STATUS_OPTIONS: { value: string; label: string }[] = [
 export const CLOSE_REASONS: Record<string, string> = {
   'skipped:no_response': 'Closed - no recruiter response',
   'skipped:not_interested': 'Closed - not interested',
+  'skipped:position_filled': 'Closed - position filled',
 }
 
 /** The status and reason a "Record what happened" choice stores. */

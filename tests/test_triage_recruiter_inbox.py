@@ -1073,6 +1073,37 @@ def test_forward_with_no_posting_is_parked_for_clarify(monkeypatch, mock_gmail, 
     conn.close()
 
 
+def test_forwarded_job_alert_with_no_pick_is_not_parked(monkeypatch, mock_gmail, tmp_path: Path, capsys):
+    """MAT-9: a digest of job searches names no posting and has nobody to answer."""
+    from dataclasses import replace
+
+    from job_tracker.pipeline import triage as triage_mod
+
+    db = tmp_path / "leads.db"
+    _gmail_writes(monkeypatch)
+    monkeypatch.setattr(triage_mod, "resolve_jd_text", lambda *a, **k: pytest.fail("no role to look up"))
+    alert = replace(
+        _note_forward("fwd-alert"),
+        body_plain=(
+            "---------- Forwarded message ---------\n"
+            "From: Jobcase <email@umail.jobcase.com>\n"
+            "Subject: Checking in\n\n"
+            "Recommended for Shawn\nTop 10 job searches near Lehi, UT\nView all jobs\n"
+        ),
+    )
+
+    _run_messages(monkeypatch, db, [alert])
+
+    out = capsys.readouterr().out
+    assert "[DIGEST] forwarded job alert from email@umail.jobcase.com not parked (MAT-9)" in out
+    assert "parked for Clarify" not in out
+    conn = connect(db)
+    assert conn.execute("SELECT COUNT(*) FROM unmatched_messages").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM job_leads").fetchone()[0] == 0
+    assert conn.execute("SELECT outcome FROM processed_messages").fetchone()["outcome"] == NEEDS_REVIEW
+    conn.close()
+
+
 def test_forward_with_no_posting_from_a_known_contact_links_to_their_lead(
     monkeypatch, mock_gmail, tmp_path: Path, capsys
 ):

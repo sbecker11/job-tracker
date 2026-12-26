@@ -14,6 +14,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
+from email.utils import parseaddr
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -2333,6 +2334,8 @@ GENERIC_RELAY_ADDRESSES = frozenset(
         "jobs-noreply@linkedin.com",
         "jobalerts-noreply@linkedin.com",
         "updates@pmail.jobcase.com",
+        # Jobcase's "job searches for you" recommendations (2026-12-25).
+        "email@umail.jobcase.com",
     }
 )
 
@@ -2434,6 +2437,41 @@ def is_person_email(email: str) -> bool:
         and not is_own_address(e)
         and not _NOT_A_PERSON_RE.search(e)
     )
+
+
+# Wording of an automated job-alert digest, looked for in the subject and the
+# first lines of the body. One copy: pending_workflow reads it for TURN-2.
+JOB_ALERT_DIGEST_RE = re.compile(
+    r"(?i)("
+    r"jobs you don.?t want to miss|"
+    r"more jobs like|"
+    r"job alert|"
+    r"jobs? digest|"
+    r"new jobs for you|"
+    r"jobs matching your|"
+    r"recommended jobs|"
+    r"job searches (for you|near)|"
+    r"talent\.com"
+    r")"
+)
+
+# LinkedIn relays that carry a person's message: there is someone to answer
+# even though the From address is shared.
+_PERSON_MESSAGE_RELAYS = frozenset(
+    {"hit-reply@linkedin.com", "inmail-hit-reply@linkedin.com", "messaging-digest-noreply@linkedin.com"}
+)
+
+
+def is_job_alert_digest(from_address: str, subject: str, body_text: str) -> bool:
+    """Automated job-alert mail that nobody can answer (REQUIREMENTS MAT-9):
+    digest wording in the subject or the first 800 characters of the body,
+    from a sender that is not a person (`is_person_email`) and not a
+    LinkedIn relay carrying a person's message. Both must hold, so a
+    recruiter whose address failed to parse is still parked."""
+    sender = parseaddr(from_address or "")[1].strip().lower()
+    if is_person_email(sender) or sender in _PERSON_MESSAGE_RELAYS or is_linkedin_thread_reply_address(sender):
+        return False
+    return bool(JOB_ALERT_DIGEST_RE.search(f"{subject or ''}\n{(body_text or '')[:800]}"))
 
 
 def name_from_email(email: str) -> str:
@@ -2818,8 +2856,11 @@ def record_unmatched_message(conn: sqlite3.Connection, msg: UnmatchedMessage) ->
     email that was already dismissed or resolved inherits that outcome
     instead of reopening the queue.
 
-    Never parks mail sent to a non-lead tag (`NON_LEAD_TAGS`)."""
+    Never parks mail sent to a non-lead tag (`NON_LEAD_TAGS`), nor an
+    automated job-alert digest (`is_job_alert_digest`, MAT-9)."""
     if is_non_lead_forward(getattr(msg, "to_address", "")):
+        return
+    if is_job_alert_digest(msg.from_address, msg.subject, msg.body_text):
         return
     cur = conn.execute(
         """

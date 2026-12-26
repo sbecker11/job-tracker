@@ -33,6 +33,7 @@ from job_tracker.pipeline.store import (
     recruiter_contacts,
     RECRUITER_ORDER_SQL,
     GENERIC_RELAY_ADDRESSES,
+    JOB_ALERT_DIGEST_RE,
     is_person_email,
     list_job_conversations,
     name_from_email,
@@ -216,18 +217,7 @@ _NO_REPLY_RE = re.compile(
     r"jobalerts?@|jobs\-noreply@|alerts@|noreply@)"
 )
 
-_DIGEST_TEXT_RE = re.compile(
-    r"(?i)("
-    r"jobs you don.?t want to miss|"
-    r"more jobs like|"
-    r"job alert|"
-    r"jobs? digest|"
-    r"new jobs for you|"
-    r"jobs matching your|"
-    r"recommended jobs|"
-    r"talent\.com"
-    r")"
-)
+_DIGEST_TEXT_RE = JOB_ALERT_DIGEST_RE
 
 _AUTO_ACK_RE = re.compile(
     r"(?i)("

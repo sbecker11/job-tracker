@@ -125,6 +125,7 @@ from job_tracker.pipeline.store import (
     find_matching_job,
     is_communication_seen,
     is_lead_pick,
+    is_job_alert_digest,
     is_own_sent_message,
     is_non_lead_forward,
     is_self_forward,
@@ -605,20 +606,25 @@ def main(argv: list[str] | None = None) -> int:
                             )
                             linked_to_existing_count += 1
                             continue
-                        if not args.dry_run:
-                            record_unmatched_message(
-                                conn,
-                                UnmatchedMessage(
-                                    message_id=poster.id,
-                                    thread_id=poster.thread_id,
-                                    direction="inbound",
-                                    from_address=poster.from_address,
-                                    to_address=poster.to_address,
-                                    subject=poster.subject,
-                                    body_text=poster.combined_text,
-                                ),
-                            )
-                        print(f"  [UNMATCHED] forward from {poster.from_address} parked for Clarify (ING-1d)")
+                        if is_job_alert_digest(poster.from_address, poster.subject, poster.combined_text):
+                            # A job alert with no picked job and nobody to
+                            # answer is not a card (MAT-9).
+                            print(f"  [DIGEST] forwarded job alert from {poster.from_address} not parked (MAT-9)")
+                        else:
+                            if not args.dry_run:
+                                record_unmatched_message(
+                                    conn,
+                                    UnmatchedMessage(
+                                        message_id=poster.id,
+                                        thread_id=poster.thread_id,
+                                        direction="inbound",
+                                        from_address=poster.from_address,
+                                        to_address=poster.to_address,
+                                        subject=poster.subject,
+                                        body_text=poster.combined_text,
+                                    ),
+                                )
+                            print(f"  [UNMATCHED] forward from {poster.from_address} parked for Clarify (ING-1d)")
                 else:
                     result = triage_message(
                         message,

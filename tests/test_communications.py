@@ -24,6 +24,7 @@ from job_tracker.pipeline.store import (
     find_job_by_thread_id,
     get_unmatched_message,
     is_communication_seen,
+    is_job_alert_digest,
     list_unmatched_messages,
     record_message_processed,
     record_unmatched_message,
@@ -166,6 +167,60 @@ def test_record_and_list_unmatched_message(seeded_db: Path):
     )
     assert len(list_unmatched_messages(conn)) == 1
     assert get_unmatched_message(conn, "msg-1")["from_address"] == "camilla@example.com"
+    conn.close()
+
+
+_JOBCASE_SUBJECT = "Shawn: University of Utah, Software Engineer, and other job searches for you"
+_JOBCASE_BODY = "Recommended for Shawn\nTop 10 job searches near Lehi, UT\nUniversity of Utah\n\tLehi, UT\n"
+
+
+@pytest.mark.parametrize(
+    "sender, subject, body, expected",
+    [
+        ("email@umail.jobcase.com", _JOBCASE_SUBJECT, _JOBCASE_BODY, True),
+        ("Jobcase <updates@pmail.jobcase.com>", "Your picks", _JOBCASE_BODY, True),
+        ("jobalerts-noreply@linkedin.com", "Job alert: Data Engineer", "", True),
+        ("", "New jobs for you", "", True),
+        # A person can be answered, whatever words they use.
+        ("camilla@example.com", "Saw your job alert", "Are you open to a call?", False),
+        # LinkedIn relays carry a recruiter's own message.
+        ("hit-reply@linkedin.com", "Job alert for you", "Hi Shawn, I have a role.", False),
+        ("3f2a@reply.linkedin.com", "Job alert for you", "Hi Shawn", False),
+        # An automated sender with no digest wording is still parked.
+        ("voice-noreply@google.com", "New voicemail from (833) 555-0100", "Call me back", False),
+        # Digest wording far down the body does not count.
+        ("noreply@example.com", "Hello", "x" * 900 + " job alert", False),
+    ],
+)
+def test_is_job_alert_digest(sender, subject, body, expected):
+    assert is_job_alert_digest(sender, subject, body) is expected
+
+
+def test_job_alert_digest_is_not_parked(seeded_db: Path):
+    """MAT-9: nobody to answer and no picked job, so no Clarify card."""
+    conn = connect(seeded_db)
+    record_unmatched_message(
+        conn,
+        UnmatchedMessage(
+            message_id="digest-1",
+            direction="inbound",
+            from_address="email@umail.jobcase.com",
+            subject=_JOBCASE_SUBJECT,
+            body_text=_JOBCASE_BODY,
+        ),
+    )
+    record_unmatched_message(
+        conn,
+        UnmatchedMessage(
+            message_id="person-1",
+            direction="inbound",
+            from_address="camilla@example.com",
+            subject="Saw your job alert",
+            body_text="Are you open to a call?",
+        ),
+    )
+    assert [r["message_id"] for r in list_unmatched_messages(conn)] == ["person-1"]
+    assert get_unmatched_message(conn, "digest-1") is None
     conn.close()
 
 
