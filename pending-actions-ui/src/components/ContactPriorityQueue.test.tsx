@@ -793,6 +793,22 @@ describe('ContactPriorityQueue jump to a lead', () => {
     expect(view.host.querySelector('.lead-highlight')).toBeNull()
   })
 
+  it('stays on the jumped-to lead when the highlight ends by itself', async () => {
+    const items = three()
+    const view = await show(items, { highlightKey: GLOBEX_KEY })
+    scrollTo.mockClear()
+    scrollToIndex.mockClear()
+
+    // App clears highlightKey 4.5s after the jump; nothing else changes.
+    await view.rerender(queue(items))
+    expect(scrollTo).not.toHaveBeenCalled()
+    expect(scrollToIndex).not.toHaveBeenCalled()
+
+    // A later filter change still starts the new slice at the top.
+    await view.rerender(queue(items, { filterLabel: 'Clarify' }))
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0 })
+  })
+
   it('goes back to the top of the list when the filter or the search changes', async () => {
     const items = three()
     const view = await show(items)

@@ -373,7 +373,25 @@ export const ContactPriorityQueue = memo(function ContactPriorityQueue({
   // dep array — it's read fresh via closure regardless, and including it
   // would also re-run (and reset scroll) on every 60s background refresh
   // even when neither the tab nor the highlight target changed.
+  //
+  // The highlight ends by itself 4.5s after a jump (App clears highlightKey).
+  // That alone must not move the list: it used to scroll back to the top just
+  // as Shawn reached for the card's Follow up button (2026-12-28).
+  const scrollDepsRef = useRef<{ highlightKey: string | null | undefined; filterLabel: string; query: string } | null>(
+    null,
+  )
   useEffect(() => {
+    const prev = scrollDepsRef.current
+    scrollDepsRef.current = { highlightKey, filterLabel, query }
+    if (
+      !highlightKey &&
+      prev &&
+      prev.highlightKey &&
+      prev.filterLabel === filterLabel &&
+      prev.query === query
+    ) {
+      return
+    }
     if (highlightKey) {
       const index = visibleItems.findIndex((item) => item.normalizedKey === highlightKey)
       if (index >= 0) {
