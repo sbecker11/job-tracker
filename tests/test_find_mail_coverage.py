@@ -31,7 +31,6 @@ from job_tracker.pipeline.find_mail import (
     _short_field,
     _table_columns,
     digits_only,
-    hostinger_mailbox_url,
     imap_search_criteria,
     search,
     search_db,
@@ -97,11 +96,9 @@ def _for_key(hits: list[dict], key: str) -> list[dict]:
 # --- small helpers -----------------------------------------------------------
 
 
-def test_digits_only_and_default_folder_url():
+def test_digits_only():
     assert digits_only("(801) 555-0100 x7") == "80155501007"
     assert digits_only(None) == ""
-    assert hostinger_mailbox_url("").endswith("/INBOX")
-    assert hostinger_mailbox_url("INBOX.Job Tracker").endswith("/INBOX.Job%20Tracker")
 
 
 def test_imap_criteria_requires_every_token_and_strips_quoting():
@@ -114,7 +111,7 @@ def test_imap_criteria_requires_every_token_and_strips_quoting():
     assert "x" * 81 not in imap_search_criteria(long_token)
 
 
-def test_hit_trims_a_long_snippet_and_links_folder_and_lead():
+def test_hit_trims_a_long_snippet_keeps_the_body_and_links_the_lead():
     hit = _hit(
         source="imap",
         when="before_tick",
@@ -122,14 +119,15 @@ def test_hit_trims_a_long_snippet_and_links_folder_and_lead():
         snippet="word   " * 200,
         job_key="acme::senior data engineer",
         match_fields=["a.b"],
+        body="  Full text\n\nsecond paragraph  ",
     )
     assert len(hit["snippet"]) == 400
     assert hit["snippet"].endswith("…")
     assert "  " not in hit["snippet"]
-    assert hit["hostinger_url"].endswith("/INBOX.Archive")
+    assert hit["body"] == "Full text\n\nsecond paragraph"
     assert hit["lead_href"].endswith("#lead-acme--senior-data-engineer")
     plain = _hit(source="db", when="after_tick", snippet="short")
-    assert (plain["snippet"], plain["hostinger_url"], plain["lead_href"], plain["match_fields"]) == ("short", "", "", [])
+    assert (plain["snippet"], plain["body"], plain["lead_href"], plain["match_fields"]) == ("short", "", "", [])
 
 
 def test_short_field_names_read_like_the_page_labels():
@@ -673,10 +671,12 @@ def test_imap_search_walks_every_folder_readonly_and_reports_what_it_fetched(mai
         ("pat@example.com", "Platform role"),
     ]
     assert inbox[1]["snippet"] == "Plain pitch text."
+    assert inbox[1]["body"] == "Plain pitch text."
+    assert "HTML" in inbox[0]["body"] and "<" not in inbox[0]["body"]
     assert "HTML" in inbox[0]["snippet"] and "<" not in inbox[0]["snippet"]
     for hit in hits:
         assert (hit["source"], hit["when"], hit["job_key"], hit["lead_href"]) == ("imap", "before_tick", "", "")
-        assert hit["hostinger_url"] == hostinger_mailbox_url(hit["folder"])
+        assert "hostinger_url" not in hit
 
     big = [h["subject"] for h in hits if h["folder"] == "INBOX.Big"]
     assert sorted(big) == sorted(f"Bulk {n}" for n in (3, 4, 5, 6, 8, 9, 10))

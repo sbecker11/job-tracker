@@ -16,7 +16,6 @@ function hit(over: Partial<FindMailHit> = {}): FindMailHit {
     title: 'Data Engineer',
     job_key: 'acme::data engineer',
     contact_name: 'Pat Example',
-    hostinger_url: '',
     lead_href: '#lead-acme--data-engineer',
     ...over,
   }
@@ -76,7 +75,7 @@ describe('FindMailSearch', () => {
               folder: 'INBOX',
               subject: '',
               contact_name: '',
-              hostinger_url: 'https://mail.example/message/9',
+              body: 'Hi Shawn,\n\nSix month contract, remote.\n\nPat',
             }),
           ],
           db: [
@@ -103,9 +102,20 @@ describe('FindMailSearch', () => {
     expect(imap.querySelector('.find-mail-folder')!.textContent).toBe('INBOX')
     expect(imap.querySelector('.find-mail-meta')!.textContent).toBe('pat@acme.example · Six month contract, remote. · 2026-11-03')
     expect(imap.querySelector('.find-mail-path')).toBeNull()
-    const hostinger = button(imap, 'Open in Hostinger') as HTMLAnchorElement
-    expect(hostinger.getAttribute('href')).toBe('https://mail.example/message/9')
-    expect(hostinger.target).toBe('_blank')
+    expect(imap.textContent).not.toContain('Open in Hostinger')
+    expect(imap.querySelector('.find-mail-body')).toBeNull()
+    const show = button(imap, 'Show message')
+    expect(show.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => {
+      show.click()
+    })
+    expect(imap.querySelector('.find-mail-body')!.textContent).toBe('Hi Shawn,\n\nSix month contract, remote.\n\nPat')
+    const hide = button(imap, 'Hide message')
+    expect(hide.getAttribute('aria-expanded')).toBe('true')
+    await act(async () => {
+      hide.click()
+    })
+    expect(imap.querySelector('.find-mail-body')).toBeNull()
     expect(imap.textContent).not.toContain('Open lead')
 
     expect(db.querySelector('.company-link')!.getAttribute('href')).toBe('smb://mini1.local/Resumes/2026/Acme')
@@ -115,7 +125,7 @@ describe('FindMailSearch', () => {
     expect(db.querySelector('.find-mail-meta')!.textContent).toContain('Pat Example')
     expect(button(db, 'Open folder').getAttribute('href')).toBe('smb://mini1.local/Resumes/2026/Acme/Data_Engineer')
     expect(button(db, 'History').getAttribute('href')).toBe('/api/view-comms?company=Acme&title=Data%20Engineer&key=acme%3A%3Adata%20engineer')
-    expect(db.textContent).not.toContain('Open in Hostinger')
+    expect(db.textContent).not.toContain('Show message')
   })
 
   it('jumps to the lead in the list instead of following the link', async () => {

@@ -2,7 +2,8 @@
 
     python scripts/find_mail_api.py --port 3175
 
-`GET /api/find-mail` searches leads and mail. `GET /api/conversations` lists
+`GET /api/find-mail` searches leads and mail. `GET /api/find-lead?q=` finds
+leads by company, title or recruiter, each with a short history. `GET /api/conversations` lists
 every recruiter thread; with `?key=<lead key>` it returns that thread's
 messages and how to reply (REQUIREMENTS CONV-1). `POST /api/linkedin-lead`
 turns a pasted LinkedIn thread into a lead and regenerates the page.
@@ -29,6 +30,7 @@ if str(_SRC) not in sys.path:
 
 from job_tracker.cli.export_communications import export_job_history  # noqa: E402
 from job_tracker.pipeline.conversations import conversation_threads, thread_compose  # noqa: E402
+from job_tracker.pipeline.find_lead import find_leads  # noqa: E402
 from job_tracker.pipeline.find_mail import search  # noqa: E402
 from job_tracker.pipeline.paste_linkedin import post_pasted_thread, refresh_pending_actions  # noqa: E402
 from job_tracker.pipeline.logged_send import LoggedSendError, apply_logged_send  # noqa: E402
@@ -69,6 +71,16 @@ class FindMailHandler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
             self._send(200, result)
+            return
+        if path in {"/api/find-lead", "/find-lead"}:
+            query = (qs.get("q") or [""])[0]
+            conn = connect(self.db_path)
+            try:
+                result = find_leads(conn, query)
+            finally:
+                conn.close()
+            # Lead history stays same-origin, like conversations.
+            self._send(200, result, cross_origin=False)
             return
         if path in {"/api/conversations", "/conversations"}:
             # Whole message threads: the page reads them through the Vite proxy

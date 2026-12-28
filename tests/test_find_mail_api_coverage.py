@@ -194,6 +194,26 @@ def test_find_mail_short_path_and_too_short_query_skips_imap(api):
     assert api.imap_queries == []
 
 
+def test_find_lead_returns_matching_leads_with_a_history_to_this_page_only(api, db):
+    key = _lead_with_message(db)
+
+    status, result, headers = api.request("GET", "/api/find-lead?q=Acme")
+
+    assert status == 200
+    assert result["query"] == "Acme" and result["error"] == ""
+    assert [lead["normalized_key"] for lead in result["leads"]] == [key]
+    assert any(line.endswith(" Found") for line in result["leads"][0]["summary"])
+    assert "access-control-allow-origin" not in headers
+    assert api.imap_queries == []
+
+
+def test_find_lead_short_path_and_too_short_query(api):
+    status, result, _ = api.request("GET", "/find-lead/?q=a")
+
+    assert status == 200
+    assert result == {"query": "a", "leads": [], "error": "Type at least 2 characters."}
+
+
 def test_unknown_get_path_is_404(api):
     status, result, _ = api.request("GET", "/api/nothing-here")
 

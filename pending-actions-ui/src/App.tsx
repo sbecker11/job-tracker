@@ -3,6 +3,7 @@ import { ContactFilterBar, statusFilterOptions } from './components/ContactFilte
 import { ContactPriorityQueue } from './components/ContactPriorityQueue'
 import { ConversationsView } from './components/ConversationsView'
 import { DeclineReasonsContext } from './lib/declineReasons'
+import { FindLead } from './components/FindLead'
 import { FindMailSearch } from './components/FindMailSearch'
 import { ScheduleHealthBanner } from './components/ScheduleHealthBanner'
 import { LocalOnlyBanner } from './components/LocalOnlyBanner'
@@ -666,6 +667,8 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      <FindLead onOpenLead={onJumpToSurvivor} />
 
       <FindMailSearch onOpenLead={onJumpToSurvivor} />
 

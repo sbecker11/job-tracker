@@ -21,7 +21,8 @@ export type FindMailHit = {
   company_folder_path?: string
   folder_display?: string
   reveal_url?: string
-  hostinger_url: string
+  /** The whole message, for Show message (mailbox hits only). */
+  body?: string
   lead_href: string
 }
 
@@ -72,6 +73,14 @@ function HitList({
   empty: string
   onOpenLead?: (jobKey: string) => void
 }) {
+  const [openBodies, setOpenBodies] = useState<Set<number>>(() => new Set())
+  const toggleBody = (i: number) =>
+    setOpenBodies((cur) => {
+      const next = new Set(cur)
+      if (next.has(i)) next.delete(i)
+      else next.add(i)
+      return next
+    })
   return (
     <div className="find-mail-group">
       <h3>{title}</h3>
@@ -171,12 +180,18 @@ function HitList({
                       Open lead{statusNote}
                     </a>
                   ) : null}
-                  {hit.hostinger_url ? (
-                    <a className="btn link" href={hit.hostinger_url} target="_blank" rel="noreferrer">
-                      Open in Hostinger
-                    </a>
+                  {hit.body ? (
+                    <button
+                      type="button"
+                      className="btn link"
+                      aria-expanded={openBodies.has(i)}
+                      onClick={() => toggleBody(i)}
+                    >
+                      {openBodies.has(i) ? 'Hide message' : 'Show message'}
+                    </button>
                   ) : null}
                 </p>
+                {hit.body && openBodies.has(i) ? <pre className="find-mail-body">{hit.body}</pre> : null}
               </li>
             )
           })}
@@ -191,6 +206,8 @@ export function FindMailSearch({ onOpenLead }: { onOpenLead?: (jobKey: string) =
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState<FindMailResult | null>(null)
+  // A new search starts with every message folded again.
+  const [searchId, setSearchId] = useState(0)
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -205,6 +222,7 @@ export function FindMailSearch({ onOpenLead }: { onOpenLead?: (jobKey: string) =
     try {
       const payload = await fetchFindMail(q)
       setResult(payload)
+      setSearchId((n) => n + 1)
       if (payload.imap_error) setError(payload.imap_error)
     } catch (err) {
       setResult(null)
@@ -238,7 +256,7 @@ export function FindMailSearch({ onOpenLead }: { onOpenLead?: (jobKey: string) =
       </p>
       {error && <p className="find-mail-error">{error}</p>}
       {result && (
-        <div className="find-mail-results">
+        <div className="find-mail-results" key={searchId}>
           <HitList
             title="On Spexture now (all IMAP folders)"
             hits={result.imap}

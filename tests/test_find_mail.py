@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from job_tracker.pipeline.find_mail import (
-    hostinger_mailbox_url,
     imap_search_criteria,
     lead_href,
     search,
@@ -31,10 +30,6 @@ def _db(tmp_path: Path) -> Path:
     )
     conn.close()
     return path
-
-
-def test_hostinger_url_keeps_dots():
-    assert hostinger_mailbox_url("INBOX.JobTracker.Linked").endswith("/INBOX.JobTracker.Linked")
 
 
 def test_lead_href_collapses_key():
@@ -166,7 +161,6 @@ def test_search_combines_db_and_mocked_imap(tmp_path: Path):
                 "from_address": "Aakriti.Luitel@artech.com",
                 "subject": "Data Engineer for a remote",
                 "folder": "INBOX",
-                "hostinger_url": hostinger_mailbox_url("INBOX"),
             }
         ]
 

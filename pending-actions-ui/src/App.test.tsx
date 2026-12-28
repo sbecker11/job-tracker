@@ -633,18 +633,52 @@ describe('App: the rest of the page', () => {
             from_address: '',
             contact_name: '',
             when: '',
-            hostinger_url: '',
           },
         ],
       })
     })
     await start()
     await type(host.querySelector<HTMLInputElement>('#find-mail-q')!, 'initech')
+    const findMail = host.querySelector('section[aria-label="Find JD email"]')!
     await act(async () => {
-      host.querySelector('form.find-mail-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      findMail.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     })
     await flush()
-    await click(findButton(host.querySelector('.find-mail-results')!, 'Open lead')!)
+    await click(findButton(findMail.querySelector('.find-mail-results')!, 'Open lead')!)
+    expect(scrollToLeadRow).toHaveBeenCalledWith('initech::platform engineer')
+  })
+
+  it('jumps to a lead chosen in Find lead', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.startsWith('/pending-actions.json')) return jsonResponse(served)
+      return jsonResponse({
+        query: 'initech',
+        error: '',
+        total: 1,
+        leads: [
+          {
+            normalized_key: 'initech::platform engineer',
+            company: 'Initech',
+            title: 'Platform Engineer',
+            status: 'new',
+            recruiter: '',
+            summary: ['2026-12-01 Found'],
+          },
+        ],
+      })
+    })
+    await start()
+    const findLead = host.querySelector('section[aria-label="Find lead"]')!
+    expect(findLead.compareDocumentPosition(host.querySelector('section[aria-label="Find JD email"]')!)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    )
+    await type(host.querySelector<HTMLInputElement>('#find-lead-q')!, 'initech')
+    await act(async () => {
+      findLead.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await flush()
+    expect(fetchMock).toHaveBeenCalledWith('/api/find-lead?q=initech', { cache: 'no-store' })
+    await click(findButton(findLead, 'Open lead (new)')!)
     expect(scrollToLeadRow).toHaveBeenCalledWith('initech::platform engineer')
   })
 })

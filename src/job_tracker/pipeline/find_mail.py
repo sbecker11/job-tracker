@@ -19,13 +19,11 @@ import sqlite3
 import zipfile
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote
 
 from job_tracker.email.imap_reader import ImapAccount, connect as imap_connect, fetch_message
+from job_tracker.htmltext import html_to_text
 from job_tracker.pipeline.folder_url import smb_folder_url
 from job_tracker.pipeline.store import recruiter_contacts
-
-HOSTINGER_MAILBOX_BASE = "https://mail.hostinger.com/0/mailboxes"
 
 # Fallback if IMAP LIST fails. The live search walks every folder.
 FIND_MAIL_FOLDERS = (
@@ -44,6 +42,7 @@ FIND_MAIL_FOLDERS = (
 
 _MAX_IMAP_PER_FOLDER = 8
 _SNIPPET_LEN = 400
+_BODY_MAX = 50_000
 _MIN_QUERY_LEN = 2
 _MAX_FILE_BYTES = 4_000_000
 _MAX_FILE_CONTENT_SCANS = 500
@@ -63,12 +62,6 @@ _LEAD_TABLES: tuple[tuple[str, str], ...] = (
 
 def digits_only(value: str) -> str:
     return re.sub(r"\D", "", value or "")
-
-
-def hostinger_mailbox_url(folder: str) -> str:
-    """Deep-link Hostinger webmail to an IMAP folder (unencoded dots, like the UI)."""
-    folder = (folder or "INBOX").strip()
-    return f"{HOSTINGER_MAILBOX_BASE}/{quote(folder, safe='._-')}"
 
 
 def lead_href(normalized_key: str) -> str:
@@ -126,6 +119,7 @@ def _hit(
     contact_name: str = "",
     status: str = "",
     match_fields: list[str] | None = None,
+    body: str = "",
 ) -> dict[str, Any]:
     folder = folder or ""
     job_key = job_key or ""
@@ -143,7 +137,9 @@ def _hit(
         "contact_name": contact_name or "",
         "status": status or "",
         "match_fields": list(match_fields or []),
-        "hostinger_url": hostinger_mailbox_url(folder) if folder else "",
+        # The whole message, for the page's Show message (2026-12-28; replaced
+        # an Open in Hostinger link that only reached the folder).
+        "body": (body or "").strip()[:_BODY_MAX],
         "lead_href": lead_href(job_key) if job_key else "",
     }
 
@@ -668,6 +664,7 @@ def search_imap_folders(query: str, *, account: ImapAccount | None = None) -> li
                         date=msg.date,
                         folder=folder,
                         snippet=msg.body_plain or msg.body_html or "",
+                        body=msg.body_plain or html_to_text(msg.body_html or ""),
                     )
                 )
     finally:
