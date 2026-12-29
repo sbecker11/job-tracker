@@ -2451,9 +2451,21 @@ JOB_ALERT_DIGEST_RE = re.compile(
     r"jobs matching your|"
     r"recommended jobs|"
     r"job searches (for you|near)|"
-    r"talent\.com"
+    r"talent\.com|"
+    # beBee (2026-12-28): "30 jobs matched to you", "20 new roles on your
+    # “Software Engineer” alert", "a new role just matched your … alert",
+    # "there's a role that matches 100 %".
+    r"jobs? matched to you|"
+    r"new roles? on your|"
+    r"roles? (?:just )?matched your|"
+    r"role that matches \d+ ?%"
     r")"
 )
+
+# Senders that only ever send automated job alerts or account notices, so
+# their mail is never a person's message, whatever its wording (beBee's
+# single-job alerts are titled "<Title> in <Place> · <Company>").
+_ALERT_ONLY_SENDER_DOMAINS = ("notification.bebee.com",)
 
 # LinkedIn relays that carry a person's message: there is someone to answer
 # even though the From address is shared.
@@ -2467,10 +2479,15 @@ def is_job_alert_digest(from_address: str, subject: str, body_text: str) -> bool
     digest wording in the subject or the first 800 characters of the body,
     from a sender that is not a person (`is_person_email`) and not a
     LinkedIn relay carrying a person's message. Both must hold, so a
-    recruiter whose address failed to parse is still parked."""
+    recruiter whose address failed to parse is still parked. Mail from an
+    alert-only sender (`_ALERT_ONLY_SENDER_DOMAINS`, beBee) is a digest
+    whatever its wording."""
     sender = parseaddr(from_address or "")[1].strip().lower()
     if is_person_email(sender) or sender in _PERSON_MESSAGE_RELAYS or is_linkedin_thread_reply_address(sender):
         return False
+    domain = sender.rsplit("@", 1)[-1] if "@" in sender else ""
+    if any(domain == d or domain.endswith("." + d) for d in _ALERT_ONLY_SENDER_DOMAINS):
+        return True
     return bool(JOB_ALERT_DIGEST_RE.search(f"{subject or ''}\n{(body_text or '')[:800]}"))
 
 

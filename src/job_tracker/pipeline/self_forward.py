@@ -508,3 +508,120 @@ def repeat_lead(conn: sqlite3.Connection, message: EmailMessage) -> tuple[str, s
             }[row["why"]]
             return row["normalized_key"], f"{sender} {via}; same role ({row['title']} @ {row['company']})"
     return None
+
+
+# --- One lead's own job inside an automated job-alert digest (MAT-9, ING-1e) ---
+
+_ANY_URL = re.compile(r"<?(https?://[^\s<>]+)>?")
+_PCT_TAIL = re.compile(r"\s*\d{1,3}\s?%\s*$")
+_CTA_WORDS = re.compile(r"\b(?:view role(?: and apply)?|apply now|see job)\b.*$", re.I)
+
+
+def _alnum(text: str) -> str:
+    return re.sub(r"[^0-9a-z]+", "", (text or "").casefold())
+
+
+def _is_posting_link(url: str) -> bool:
+    """A link that opens one job (beBee /us/jobs/<slug>, Indeed viewjob,
+    LinkedIn /jobs/view/), not a search, home or company page."""
+    path = urlparse(url).path.lower()
+    if "/jobs/view/" in path or path.endswith("/viewjob"):
+        return True
+    m = re.search(r"/jobs?/([^/?#]+)", path)
+    return bool(m and len(m.group(1)) > 10)
+
+
+def is_alert_body(summary: str, body: str) -> bool:
+    """Stored mail that is an automated job alert listing jobs: digest wording
+    (`store.JOB_ALERT_DIGEST_RE`) in the subject or the body's start, or
+    beBee's tracking links (beBee sends nothing else)."""
+    from job_tracker.pipeline.store import JOB_ALERT_DIGEST_RE
+
+    head = f"{summary or ''}\n{(body or '')[:800]}"
+    return bool(JOB_ALERT_DIGEST_RE.search(head)) or "bebee.com/api/t/c/" in (body or "")
+
+
+def alert_listing(body: str, *, company: str, title: str) -> dict | None:
+    """The lead's own job in a job-alert digest body: its title, company,
+    location, pay and durable posting link, plus how many jobs the alert
+    listed. None when no listing names both the lead's company and title.
+
+    Works on the stored plain text, where links sit inline (`<url>Company ·
+    Place`, `View role <url>`) and beBee prefixes each card with the
+    company's initial ("PStaff Software Engineer55%")."""
+    want_title, want_company = _alnum(title), _alnum(company)
+    if not want_title or not want_company:
+        return None
+    rows: list[tuple[str, list[str]]] = []
+    for raw in (body or "").splitlines():
+        urls = [posting_url(u) for u in _ANY_URL.findall(raw)]
+        text = _ANY_URL.sub(" ", raw)
+        text = _CTA_WORDS.sub("", text)
+        text = re.sub(r"\s+", " ", text).strip()
+        rows.append((text, urls))
+    postings = {u for _, urls in rows for u in urls if _is_posting_link(u)}
+
+    for i, (text, _) in enumerate(rows):
+        if not text or want_title not in _alnum(text):
+            continue
+        shown = _PCT_TAIL.sub("", text)
+        if len(shown.split()) > _MAX_TITLE_WORDS:
+            continue
+        folded = _alnum(shown)
+        if folded != want_title and folded[1:] == want_title and shown[:1].isupper():
+            shown = shown[1:]  # beBee's company-initial avatar
+        found_company = location = ""
+        window = [j for j in range(max(0, i - 3), min(len(rows), i + 4)) if j != i and rows[j][0]]
+        for j in sorted(window, key=lambda j: (j < i, abs(j - i))):
+            line = rows[j][0]
+            parts = _FIELD_SPLIT.split(line)
+            if _alnum(parts[0]).startswith(want_company) or want_company in _alnum(parts[0]):
+                found_company = parts[0].strip()
+                if len(parts) > 1:
+                    location = parts[1].strip()
+                elif j < i:
+                    nxt = next((rows[k][0] for k in range(i + 1, min(len(rows), i + 3)) if rows[k][0]), "")
+                    location = nxt if nxt and not _ROLE_WORD.search(nxt) and "%" not in nxt else ""
+                break
+        if not found_company:
+            continue
+        # The posting link follows the title, before the next job's title
+        # (a "Best match" card puts it several lines down, after "View role").
+        link = ""
+        for j in range(i, min(len(rows), i + 12)):
+            if j > i + 1 and _ROLE_WORD.search(rows[j][0]):
+                break
+            link = next((u for u in rows[j][1] if _is_posting_link(u)), "")
+            if link:
+                break
+        span = " ".join(rows[j][0] for j in range(max(0, i - 3), min(len(rows), i + 4)))
+        pay = next((m.group(0).strip() for m in [_PAY.search(span)] if m), "")
+        location = re.sub(r"\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \w{3} \d{1,2}$", "", location).strip()
+        return {
+            "title": shown.strip(" ,"),
+            "company": found_company,
+            "location": location,
+            "pay": pay,
+            "link": link,
+            "listed": len(postings),
+        }
+    return None
+
+
+def alert_listing_text(body: str, *, company: str, title: str) -> str | None:
+    """`alert_listing` as the lines a history or a lead's JD shows: Title,
+    Company, Location, Pay and Link, then how many jobs the alert listed."""
+    found = alert_listing(body, company=company, title=title)
+    if found is None:
+        return None
+    fields = [
+        ("Title", found["title"]),
+        ("Company", found["company"]),
+        ("Location", found["location"]),
+        ("Pay", found["pay"]),
+        ("Link", found["link"]),
+    ]
+    lines = [f"{name}: {value}" for name, value in fields if value]
+    if found["listed"] > 1:
+        lines.append(f"(One of {found['listed']} jobs in this alert; only this lead's job is shown.)")
+    return "\n".join(lines)

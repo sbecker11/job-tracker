@@ -35,7 +35,7 @@ from pathlib import Path
 from job_tracker.pipeline.llm_apply import DEFAULT_OUTPUT_ROOT, _job_folder, _safe_filename
 from job_tracker.email.models import EmailMessage
 from job_tracker.pipeline.models import JobDocument
-from job_tracker.pipeline.self_forward import picked_listing_text
+from job_tracker.pipeline.self_forward import alert_listing_text, is_alert_body, picked_listing_text, posting_url
 from job_tracker.pipeline.pending_workflow import strip_linkedin_footer
 from job_tracker.pipeline.store import (
     DEFAULT_DB_PATH,
@@ -204,7 +204,9 @@ def _human_url(url: str) -> str | None:
         return raw.split("?", 1)[0]
     if _is_tracking_url(raw):
         return None
-    return raw
+    # A job board's click-tracking wrapper (beBee, Indeed) becomes the
+    # posting's own short link; the wrapper itself goes to the .log.
+    return posting_url(raw)
 
 
 def collect_tracking_log_lines(raw: str) -> list[str]:
@@ -224,6 +226,9 @@ def collect_tracking_log_lines(raw: str) -> list[str]:
             lines.append(f"meet_tracking_url: {url}")
             continue
         if not _is_tracking_url(url):
+            if posting_url(url) != url:
+                seen.add(url)
+                lines.append(f"tracking_url: {url}")
             continue
         seen.add(url)
         if "messaging/thread/" in low:
@@ -661,6 +666,15 @@ def _forwarded_alert_text(raw: str, summary: str) -> str | None:
     return picked_listing_text(EmailMessage(id="", from_address="", subject=summary, body_plain=raw))
 
 
+def _alert_digest_text(raw: str, summary: str, *, company: str, title: str) -> str | None:
+    """A job-alert digest (beBee, LinkedIn, Indeed…) shows only the lead's own
+    job (ING-1e), not the dozens of other jobs it listed. None when the
+    message is not an alert or the lead's job can't be found in it."""
+    if not raw or not is_alert_body(summary, raw):
+        return None
+    return alert_listing_text(raw, company=company, title=title)
+
+
 def _render_history(
     job_key: str,
     company: str,
@@ -714,7 +728,11 @@ def _render_history(
                 collect_tracking_log_lines(raw),
             )
         )
-        cleaned_bodies.append(_forwarded_alert_text(raw, summary) or clean_body_for_history(raw, summary=summary))
+        cleaned_bodies.append(
+            _forwarded_alert_text(raw, summary)
+            or _alert_digest_text(raw, summary, company=company, title=title)
+            or clean_body_for_history(raw, summary=summary)
+        )
     cleaned_bodies = replace_duplicate_job_descriptions(cleaned_bodies)
     cleaned_bodies = replace_duplicate_bodies(
         cleaned_bodies,

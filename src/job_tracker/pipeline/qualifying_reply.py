@@ -619,11 +619,19 @@ def promote_heuristic_unmatched(conn: sqlite3.Connection) -> list[str]:
     """
     promoted: list[str] = []
     for row in store.list_unmatched_messages(conn):
+        if is_digest_row(row):
+            continue
         role = extract_role_heuristic(row["body_text"] or "", subject=row["subject"] or "")
         if role is None:
             continue
         promoted.append(promote_unmatched_row(conn, row, role))
     return promoted
+
+
+def is_digest_row(row) -> bool:
+    """A parked automated job-alert digest (MAT-9): never promoted to a lead,
+    since it lists many jobs and nobody wrote it."""
+    return store.is_job_alert_digest(row["from_address"] or "", row["subject"] or "", row["body_text"] or "")
 
 
 def promote_unmatched_row(
@@ -650,7 +658,10 @@ def promote_unmatched_row(
         job_key = existing.normalized_key if existing else None
     if job_key is None:
         heuristic_slice = role.snippet if role.source == "linkedin_heuristic" else ""
-        jd_text = (heuristic_slice or _strip_linkedin_footer(body)).strip()
+        # A job-alert digest lists many jobs: its body is never one lead's JD
+        # (MAT-9), so the lead waits for its own JD instead.
+        whole_body = "" if is_digest_row(row) else _strip_linkedin_footer(body)
+        jd_text = (heuristic_slice or whole_body).strip()
         score = score_jd(jd_text) if jd_text else None
         seen = row["detected_at"] or store.utc_now_iso()
         lead = JobLead(

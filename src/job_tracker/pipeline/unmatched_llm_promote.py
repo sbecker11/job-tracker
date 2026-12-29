@@ -28,7 +28,7 @@ from job_tracker.email.models import EmailMessage
 from job_tracker.pipeline import store
 from job_tracker.pipeline.comms_match import outcome_from_role
 from job_tracker.pipeline.llm_extract import DEFAULT_MODEL, extract_roles_llm_cached
-from job_tracker.pipeline.qualifying_reply import promote_unmatched_row
+from job_tracker.pipeline.qualifying_reply import is_digest_row, promote_unmatched_row
 
 
 @dataclass
@@ -51,6 +51,9 @@ def _eligible_rows(conn: sqlite3.Connection, *, newer_than_days: int | None) -> 
         if cutoff and (detected is None or detected < cutoff):
             continue
         if store.get_llm_cache(conn, row["message_id"]) is not None:
+            continue
+        if is_digest_row(row):
+            # A job-alert digest is never promoted (MAT-9).
             continue
         rows.append(row)
     return rows
