@@ -32,12 +32,13 @@ _SRC = _REPO_ROOT / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from job_tracker.pipeline import db_lock  # noqa: E402
+from job_tracker.pipeline import db_lock, fast_lane  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DB = REPO_ROOT / "var" / "leads.db"
 DEFAULT_STATE = REPO_ROOT / "var" / "comms_fast_state.json"
 DEFAULT_LOCK = db_lock.DEFAULT_LOCK_PATH
+FAST_LANE_STATE = "fast_lane_alerts.json"
 UI_URL = "http://127.0.0.1:3174/"
 WORKSPACE = REPO_ROOT.parent
 COMMS_REPO = WORKSPACE / "comms-migration"
@@ -362,6 +363,21 @@ def open_ui() -> None:
     subprocess.run(["open", UI_URL], check=False)
 
 
+def run_fast_lane(db: Path, state_path: Path) -> None:
+    """Email Shawn about recruiter messages that just arrived (ALERT-1).
+    A failure here is logged and never fails the tick."""
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            for line in fast_lane.run(conn, state_path):
+                print(line, flush=True)
+        finally:
+            conn.close()
+    except Exception as exc:  # the alert is a convenience; the tick must finish
+        print(f"fast lane failed: {exc!r}", file=sys.stderr, flush=True)
+
+
 def load_state(path: Path) -> dict:
     if not path.is_file():
         return {}
@@ -420,6 +436,9 @@ def main(argv: list[str] | None = None) -> int:
                 open_ui()
         else:
             print("No new inbound lead communications.", flush=True)
+
+        if not args.dry_run_notify:
+            run_fast_lane(args.db, args.state.with_name(FAST_LANE_STATE))
 
         state = load_state(args.state)
         state.update(

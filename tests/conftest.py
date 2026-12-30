@@ -75,3 +75,15 @@ def _no_libreoffice(monkeypatch):
     from job_tracker.pipeline import llm_apply
 
     monkeypatch.setattr(llm_apply, "_soffice_path", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_fast_lane_mail(tmp_path, monkeypatch):
+    """No test emails Shawn: the fast lane (ALERT-1) finds no reminder address
+    unless the test passes one, and no mailbox login."""
+    from job_tracker.pipeline import fast_lane
+
+    monkeypatch.delenv("REMINDER_EMAIL", raising=False)
+    monkeypatch.setattr(fast_lane, "_REMINDER_ENV", tmp_path / "no-reminder.env")
+    for name in ("HOST", "PORT", "USER", "PASSWORD"):
+        monkeypatch.delenv(f"SPEXTURE_IMAP_{name}", raising=False)
