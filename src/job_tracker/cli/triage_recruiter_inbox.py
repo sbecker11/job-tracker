@@ -415,8 +415,8 @@ def main(argv: list[str] | None = None) -> int:
         query = f"{query} newer_than:{args.newer_than}d"
     try:
         message_ids = list_message_ids(service, query=query, limit=args.inbox_batch_message_cap)
-    except GmailQuotaExceeded:
-        return defer_gmail_quota("triage_recruiter_inbox list")
+    except GmailQuotaExceeded as exc:
+        return defer_gmail_quota("triage_recruiter_inbox list", exc=exc)
 
     if not message_ids:
         print("No messages matched the query.", file=sys.stderr)
@@ -639,7 +639,7 @@ def main(argv: list[str] | None = None) -> int:
                         conn=conn,
                         rejection_cooldown_days=args.rejection_cooldown_days,
                     )
-            except GmailQuotaExceeded:
+            except GmailQuotaExceeded as exc:
                 # Do not skip-and-continue: every remaining messages.get
                 # would 403 too. Break the batch; next hour retries.
                 raise
@@ -824,12 +824,13 @@ def main(argv: list[str] | None = None) -> int:
                 label_applied=_OUTCOME_LABELS[result.outcome],
                 archived=should_archive,
             )
-    except GmailQuotaExceeded:
+    except GmailQuotaExceeded as exc:
         remaining = max(0, len(message_ids) - skipped_already_processed - linked_to_existing_count - linkedin_handled_count - len(results) - len(errored_message_ids))
         defer_gmail_quota(
             "triage_recruiter_inbox",
             processed=len(results),
             remaining=remaining,
+            exc=exc,
         )
     finally:
         conn.close()

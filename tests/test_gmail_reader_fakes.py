@@ -278,22 +278,101 @@ def test_is_gmail_rate_limit_detects_quota_403():
     assert not gmail_reader.is_gmail_rate_limit(other)
 
 
-def test_execute_gmail_raises_gmail_quota_exceeded():
-    class Once:
-        def __init__(self):
-            self.calls = 0
+@pytest.fixture
+def rate_limit_sleeps(monkeypatch):
+    """No real waiting: record each wait, and start with an unused budget."""
+    import time
 
-        def execute(self):
-            self.calls += 1
-            raise _QuotaError()
+    slept: list[float] = []
+    monkeypatch.setattr(time, "sleep", slept.append)
+    monkeypatch.setattr(gmail_reader, "_rate_limit_waited_s", 0.0)
+    return slept
 
-    req = Once()
+
+class _LimitedThenOk:
+    def __init__(self, fails, exc_factory=None):
+        self.fails = fails
+        self.calls = 0
+        self.exc_factory = exc_factory or _QuotaError
+
+    def execute(self):
+        self.calls += 1
+        if self.fails:
+            self.fails -= 1
+            raise self.exc_factory()
+        return {"ok": True}
+
+
+def test_execute_gmail_waits_out_a_rate_limit_and_retries(rate_limit_sleeps, capsys):
+    req = _LimitedThenOk(2)
+    assert gmail_reader.execute_gmail(req) == {"ok": True}
+    assert req.calls == 3
+    assert rate_limit_sleeps == [5, 20]
+    err = capsys.readouterr().err
+    assert "Gmail rate limit: waiting 5s, then retry 1 of 3" in err
+    # fault_report counts lines that start "Gmail quota exhausted"; a wait is not one.
+    assert "quota exhausted" not in err
+
+
+def test_execute_gmail_raises_gmail_quota_exceeded(rate_limit_sleeps):
+    req = _LimitedThenOk(99)
     with pytest.raises(gmail_reader.GmailQuotaExceeded):
         gmail_reader.execute_gmail(req)
-    assert req.calls == 1
+    assert req.calls == 4
+    assert rate_limit_sleeps == [5, 20, 40]
 
 
-def test_list_message_ids_quota_raises_gmail_quota_exceeded():
+def test_rate_limit_waits_stop_when_the_process_budget_is_spent(rate_limit_sleeps, monkeypatch):
+    monkeypatch.setattr(gmail_reader, "_RATE_LIMIT_WAIT_BUDGET_S", 30.0)
+    first = _LimitedThenOk(99)
+    with pytest.raises(gmail_reader.GmailQuotaExceeded):
+        gmail_reader.execute_gmail(first)
+    assert rate_limit_sleeps == [5, 20]  # a third wait of 40 s would pass the budget
+    later = _LimitedThenOk(99)
+    with pytest.raises(gmail_reader.GmailQuotaExceeded):
+        gmail_reader.execute_gmail(later)
+    assert later.calls == 2 and rate_limit_sleeps == [5, 20, 5]
+    last = _LimitedThenOk(99)
+    with pytest.raises(gmail_reader.GmailQuotaExceeded):
+        gmail_reader.execute_gmail(last)
+    assert last.calls == 1 and len(rate_limit_sleeps) == 3  # budget spent: defers at once
+
+
+def test_rate_limit_wait_honours_retry_after(rate_limit_sleeps):
+    def limited():
+        exc = _QuotaError()
+        exc.resp = {"retry-after": "12"}
+        exc.status_code = 429
+        return exc
+
+    assert gmail_reader.execute_gmail(_LimitedThenOk(1, limited)) == {"ok": True}
+    assert rate_limit_sleeps == [12.0]
+
+
+def test_defer_line_names_the_fault_and_carries_the_error(capsys):
+    quota = gmail_reader.GmailQuotaExceeded("HttpError 429 rateLimitExceeded")
+    assert gmail_reader.defer_gmail_quota("resync_labels", exc=quota) == 0
+    line = capsys.readouterr().err
+    assert line.startswith("Gmail quota exhausted during resync_labels;")
+    assert line.rstrip().endswith("Error: HttpError 429 rateLimitExceeded")
+
+    try:
+        try:
+            raise TimeoutError("read timed out")
+        except TimeoutError as cause:
+            raise gmail_reader.GmailUnavailable("Gmail unreachable") from cause
+    except gmail_reader.GmailUnavailable as down:
+        gmail_reader.defer_gmail_quota("scan_communications", processed=3, exc=down)
+    line = capsys.readouterr().err
+    assert line.startswith("Gmail transient error (TimeoutError) during scan_communications after 3 message(s);")
+
+    from job_tracker.pipeline import fault_report
+
+    match = fault_report._DEFERRAL_RE.match(line)
+    assert match and match.group(1) == "transient error"
+
+
+def test_list_message_ids_quota_raises_gmail_quota_exceeded(rate_limit_sleeps):
     class Boom:
         def users(self):
             return self

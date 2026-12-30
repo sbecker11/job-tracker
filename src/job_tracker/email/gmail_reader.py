@@ -106,27 +106,80 @@ def is_gmail_network_error(exc: BaseException) -> bool:
         return False
 
 
-def execute_gmail(request: Any) -> Any:
-    """`request.execute()` — Gmail rate limits become `GmailQuotaExceeded`.
+# A rate limit is a rolling 60-second allowance, so a short wait usually
+# clears it (REQUIREMENTS SYS-4a). The waits add up to a little over one minute per
+# call, and to at most `_RATE_LIMIT_WAIT_BUDGET_S` per process, so a limit
+# that does not clear cannot stall the Spexture IMAP steps or the rest of
+# the cycle: once the budget is spent every call defers at once, as before.
+_RATE_LIMIT_RETRY_DELAYS_S = (5, 20, 40)
+_RATE_LIMIT_WAIT_BUDGET_S = 180.0
+_rate_limit_waited_s = 0.0
 
-    Sleeping through a per-minute quota would stall Spexture IMAP and the
-    rest of the hourly cycle. Cycle CLIs catch `GmailQuotaExceeded` and
-    exit 0 so the next hour retries. Transient network errors are retried
-    briefly, then raised as `GmailUnavailable` (same handling).
+
+def _retry_after_s(exc: BaseException) -> float | None:
+    """Seconds from a `Retry-After` response header, when Gmail sent one."""
+    resp = getattr(exc, "resp", None)
+    try:
+        value = resp.get("retry-after") if resp is not None else None
+        return float(value) if value is not None else None
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _rate_limit_wait_s(exc: BaseException, attempt: int) -> float | None:
+    """How long to wait before retry number `attempt`, or None to give up."""
+    if attempt >= len(_RATE_LIMIT_RETRY_DELAYS_S):
+        return None
+    wait = float(_RATE_LIMIT_RETRY_DELAYS_S[attempt])
+    asked = _retry_after_s(exc)
+    if asked is not None:
+        wait = max(wait, asked)
+    if _rate_limit_waited_s + wait > _RATE_LIMIT_WAIT_BUDGET_S:
+        return None
+    return wait
+
+
+def _one_line(exc: BaseException, limit: int = 300) -> str:
+    return " ".join(str(exc).split())[:limit]
+
+
+def execute_gmail(request: Any) -> Any:
+    """`request.execute()` with short retries, then a deferral.
+
+    A rate limit is waited out briefly and retried (see
+    `_RATE_LIMIT_RETRY_DELAYS_S`); if it still stands, or this process has
+    used its wait budget, it becomes `GmailQuotaExceeded`. Cycle CLIs catch
+    that and exit 0 so the next hour retries. Transient network errors are
+    retried briefly, then raised as `GmailUnavailable` (same handling).
     """
     import time
 
-    for attempt in range(len(_NETWORK_RETRY_DELAYS_S) + 1):
+    global _rate_limit_waited_s
+    network_attempt = 0
+    rate_attempt = 0
+    while True:
         try:
             return request.execute()
         except Exception as exc:
             if is_gmail_rate_limit(exc):
-                raise GmailQuotaExceeded(str(exc)) from exc
+                wait = _rate_limit_wait_s(exc, rate_attempt)
+                if wait is None:
+                    raise GmailQuotaExceeded(_one_line(exc)) from exc
+                rate_attempt += 1
+                _rate_limit_waited_s += wait
+                print(
+                    f"Gmail rate limit: waiting {wait:g}s, then retry {rate_attempt} of "
+                    f"{len(_RATE_LIMIT_RETRY_DELAYS_S)}. Error: {_one_line(exc)}",
+                    file=sys.stderr,
+                )
+                time.sleep(wait)
+                continue
             if not is_gmail_network_error(exc):
                 raise
-            if attempt == len(_NETWORK_RETRY_DELAYS_S):
+            if network_attempt == len(_NETWORK_RETRY_DELAYS_S):
                 raise GmailUnavailable(f"Gmail unreachable: {exc!r}") from exc
-            time.sleep(_NETWORK_RETRY_DELAYS_S[attempt])
+            time.sleep(_NETWORK_RETRY_DELAYS_S[network_attempt])
+            network_attempt += 1
 
 
 def defer_gmail_quota(
@@ -134,16 +187,27 @@ def defer_gmail_quota(
     *,
     remaining: int | None = None,
     processed: int | None = None,
+    exc: BaseException | None = None,
 ) -> int:
-    """Stderr line matching comms-migration's classify deferral; return 0."""
-    head = f"Gmail quota exhausted during {during}"
+    """Stderr line matching comms-migration's classify deferral; return 0.
+
+    With `exc`, the line says which fault it was (a rate limit, or Gmail
+    unreachable) and ends with the error text. `fault_report` reads the
+    first words of this line, so keep them in step with its pattern.
+    """
+    if isinstance(exc, GmailUnavailable):
+        cause = exc.__cause__ or exc
+        head = f"Gmail transient error ({type(cause).__name__}) during {during}"
+    else:
+        head = f"Gmail quota exhausted during {during}"
     if processed is not None:
         head += f" after {processed} message(s)"
     if remaining is not None:
         head += f"; deferring {remaining} to the next hour"
     else:
         head += "; deferring remaining mail to the next hour"
-    print(f"{head} (exit 0, no HALT).", file=sys.stderr)
+    tail = f" Error: {_one_line(exc)}" if exc is not None else ""
+    print(f"{head} (exit 0, no HALT).{tail}", file=sys.stderr)
     return 0
 
 

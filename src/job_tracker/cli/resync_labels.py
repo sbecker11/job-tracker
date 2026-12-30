@@ -144,8 +144,8 @@ def main(argv: list[str] | None = None) -> int:
             f"({skipped_non_gmail} IMAP-sourced message(s) skipped — not Gmail-labeled).",
             file=sys.stderr,
         )
-    except GmailQuotaExceeded:
-        defer_gmail_quota("resync_labels")
+    except GmailQuotaExceeded as exc:
+        defer_gmail_quota("resync_labels", exc=exc)
     finally:
         conn.close()
 

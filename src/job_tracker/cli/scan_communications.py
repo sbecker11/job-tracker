@@ -549,8 +549,8 @@ def main(argv: list[str] | None = None) -> int:
                     gmail_writer.get_or_create_label(service, gmail_writer.NEEDS_REVIEW_LABEL),
                 ],
             }
-        except GmailQuotaExceeded:
-            return defer_gmail_quota("scan_communications labels")
+        except GmailQuotaExceeded as exc:
+            return defer_gmail_quota("scan_communications labels", exc=exc)
 
     conn = connect(args.db)
     results: list[dict] = []
@@ -609,8 +609,8 @@ def main(argv: list[str] | None = None) -> int:
                         output_root=args.output_root,
                     )
                 )
-    except GmailQuotaExceeded:
-        defer_gmail_quota("scan_communications", processed=len(results))
+    except GmailQuotaExceeded as exc:
+        defer_gmail_quota("scan_communications", processed=len(results), exc=exc)
     finally:
         conn.close()
 
