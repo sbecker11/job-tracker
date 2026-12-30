@@ -32,13 +32,14 @@ _SRC = _REPO_ROOT / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from job_tracker.pipeline import db_lock, fast_lane  # noqa: E402
+from job_tracker.pipeline import db_lock, fast_lane, fault_report  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DB = REPO_ROOT / "var" / "leads.db"
 DEFAULT_STATE = REPO_ROOT / "var" / "comms_fast_state.json"
 DEFAULT_LOCK = db_lock.DEFAULT_LOCK_PATH
 FAST_LANE_STATE = "fast_lane_alerts.json"
+FAULT_REPORT_STATE = "fault_report_state.json"
 UI_URL = "http://127.0.0.1:3174/"
 WORKSPACE = REPO_ROOT.parent
 COMMS_REPO = WORKSPACE / "comms-migration"
@@ -378,6 +379,15 @@ def run_fast_lane(db: Path, state_path: Path) -> None:
         print(f"fast lane failed: {exc!r}", file=sys.stderr, flush=True)
 
 
+def run_fault_report(logs_dir: Path, state_path: Path) -> None:
+    """Email yesterday's cut-short-run report once a day (ALERT-2). Never fails the tick."""
+    try:
+        for line in fault_report.run(logs_dir, state_path):
+            print(line, flush=True)
+    except Exception as exc:  # a report is a convenience; the tick must finish
+        print(f"fault report failed: {exc!r}", file=sys.stderr, flush=True)
+
+
 def load_state(path: Path) -> dict:
     if not path.is_file():
         return {}
@@ -439,6 +449,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if not args.dry_run_notify:
             run_fast_lane(args.db, args.state.with_name(FAST_LANE_STATE))
+            run_fault_report(WORKSPACE / "recruiting-automation" / "logs", args.state.with_name(FAULT_REPORT_STATE))
 
         state = load_state(args.state)
         state.update(
