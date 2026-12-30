@@ -678,3 +678,61 @@ def test_poster_address_without_a_name_is_read_too():
 )
 def test_forward_with_nothing_to_read_has_no_posters_message(body):
     assert triage.forward_as_message(_forward(body)) is None
+
+
+_OLD_INVITE = (
+    "> Begin forwarded message:\n>\n> From: Carla Example <carla@staffing.example>\n"
+    "> Subject: Shawn and Carla\n> Date: {date}\n> To: Shawn <me@example.test>\n>\n"
+    "> 30 Minute Meeting. Join on Teams.\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("November 6, 2026 at 5:39:12 PM MST", "2026-11-07T00:39:12+00:00"),  # Apple Mail
+        ("Fri, Nov 6, 2026 at 5:39\u202fPM", "2026-11-07T00:39:00+00:00"),  # Gmail, no zone: Denver
+        ("Friday, November 6, 2026 5:39 PM", "2026-11-07T00:39:00+00:00"),  # Outlook Sent:
+        ("Fri, 06 Nov 2026 17:39:12 -0700", "2026-11-07T00:39:12+00:00"),  # a mail header date
+        ("06 Nov 2026 17:39:12", "2026-11-07T00:39:12+00:00"),  # header style, no zone: Denver
+        ("July 6, 2026 at 5:39:12 PM MDT", "2026-07-06T23:39:12+00:00"),
+        ("November 6, 2026 at 17:39 XYZ", "2026-11-07T00:39:00+00:00"),  # unknown zone: Denver
+    ],
+)
+def test_forwarded_date_reads_each_mail_clients_style(line, expected):
+    from datetime import timezone
+
+    from job_tracker.pipeline.self_forward import forwarded_date
+
+    assert forwarded_date(line).astimezone(timezone.utc).isoformat() == expected
+
+
+@pytest.mark.parametrize("line", ["", "last Tuesday", "6/11/26", "Fri, 45 Nov 2026 17:39:12 -0700"])
+def test_forwarded_date_that_cannot_be_read_is_none(line):
+    from job_tracker.pipeline.self_forward import forwarded_date
+
+    assert forwarded_date(line) is None
+
+
+def test_an_old_email_forwarded_today_keeps_the_day_it_was_sent():
+    forward = _forward(_OLD_INVITE.format(date="November 6, 2026 at 5:39:12 PM MST"))
+    forward.date = "Tue, 29 Dec 2026 17:28:05 -0700"
+    poster = triage.forward_as_message(forward)
+    assert poster.date == "Fri, 06 Nov 2026 17:39:12 -0700"
+
+
+def test_forward_keeps_its_own_date_when_the_inner_one_is_missing_unreadable_or_later():
+    for inner in ("sometime last week", "January 3, 2027 at 9:00 AM MST"):
+        forward = _forward(_OLD_INVITE.format(date=inner))
+        forward.date = "Tue, 29 Dec 2026 17:28:05 -0700"
+        assert triage.forward_as_message(forward).date == "Tue, 29 Dec 2026 17:28:05 -0700"
+    no_date = _forward("Begin forwarded message:\n\nFrom: jane@northwind.example\nSubject: Hello\n\nCall me.\n")
+    no_date.date = "Tue, 29 Dec 2026 17:28:05 -0700"
+    assert triage.forward_as_message(no_date).date == "Tue, 29 Dec 2026 17:28:05 -0700"
+    # The forward's own date can't be read: the inner date still stands.
+    odd = _forward(_OLD_INVITE.format(date="November 6, 2026 at 5:39:12 PM MST"))
+    odd.date = ""
+    assert triage.forward_as_message(odd).date == "Fri, 06 Nov 2026 17:39:12 -0700"
+    naive = _forward(_OLD_INVITE.format(date="November 6, 2026 at 5:39:12 PM MST"))
+    naive.date = "Tue, 29 Dec 2026 17:28:05"
+    assert triage.forward_as_message(naive).date == "Fri, 06 Nov 2026 17:39:12 -0700"

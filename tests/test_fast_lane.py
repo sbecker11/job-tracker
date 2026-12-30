@@ -110,6 +110,74 @@ def test_no_alert_when_answered_or_when_the_review_says_pass(conn):
     assert fast_lane.build_alert(conn, passed) is None
 
 
+def _draft(conn, key: str, text: str, created_at: str) -> None:
+    fast_lane.llm_reply.ensure_table(conn)
+    conn.execute("INSERT OR REPLACE INTO llm_reply_drafts VALUES (?, 'h', ?, 'm', 0.01, ?)",
+                 (f"key:{key}", text, created_at))
+
+
+def test_alert_carries_the_reply_draft_written_after_the_message(conn):
+    key = _lead(conn, "Acme")
+    _msg(conn, key, "in1", "inbound", "2026-11-10T16:00:00+00:00")
+    assert fast_lane.reply_draft(conn, key, "2026-11-10T16:00:00+00:00") == ""  # no drafts table yet
+    _draft(conn, key, "Hi Pat,\n\nHappy to talk.\n\nBest, Shawn", "2026-11-10T15:00:00+00:00")
+    stale = fast_lane.build_alert(conn, key)
+    assert not stale.has_draft and "Draft reply" not in stale.body  # written for an earlier message
+    _draft(conn, key, "Hi Pat,\n\nHappy to talk.\n\nBest, Shawn", "2026-11-10T16:02:00+00:00")
+    alert = fast_lane.build_alert(conn, key)
+    assert alert.has_draft
+    assert "Draft reply (not sent; read it before you use it):\nHi Pat,\n\nHappy to talk." in alert.body
+    assert alert.body.index("Draft reply") < alert.body.index("Reply on LinkedIn")
+
+
+def test_run_holds_an_alert_for_its_draft_for_ten_minutes(conn, tmp_path):
+    fresh = _lead(conn, "Acme")
+    older = _lead(conn, "Globex")
+    _msg(conn, fresh, "a1", "inbound", "2026-11-10T16:55:00+00:00")  # 5 minutes old
+    _msg(conn, older, "g1", "inbound", "2026-11-10T16:45:00+00:00")  # 15 minutes old
+    state, sender = tmp_path / "fast.json", _Sender()
+    args = dict(now=NOW, to="me@example.test", account=ACCOUNT, send=sender, hold_for_draft=True)
+    assert fast_lane.run(conn, state, **args) == [f"fast lane: alerted {older}"]
+    _draft(conn, fresh, "Hi Pat,\n\nBest, Shawn", "2026-11-10T16:58:00+00:00")
+    assert fast_lane.run(conn, state, **args) == [f"fast lane: alerted {fresh}"]
+    assert sender.sent[-1][0].has_draft
+
+
+def test_run_holds_by_default_only_when_drafts_are_being_written(conn, tmp_path, monkeypatch):
+    key = _lead(conn, "Acme")
+    _msg(conn, key, "a1", "inbound", "2026-11-10T16:55:00+00:00")
+    sender = _Sender()
+    args = dict(now=NOW, to="me@example.test", account=ACCOUNT, send=sender)
+    monkeypatch.setattr(fast_lane.llm_reply, "enabled", lambda: True)
+    assert fast_lane.run(conn, tmp_path / "fast.json", **args) == []
+    monkeypatch.setattr(fast_lane.llm_reply, "enabled", lambda: False)
+    assert fast_lane.run(conn, tmp_path / "fast.json", **args) == [f"fast lane: alerted {key}"]
+
+
+def _awaiting(conn, key: str) -> None:
+    conn.execute("UPDATE job_leads SET jd_text = 'A real job description.', match_pct = 85, verdict = 'pursue', "
+                 "status = 'new' WHERE normalized_key = ?", (key,))
+
+
+def test_review_keys_are_waiting_leads_still_owed_a_full_review(conn):
+    owed = _lead(conn, "Acme")
+    later = _lead(conn, "Globex")
+    low = _lead(conn, "Initech")
+    told = _lead(conn, "Hooli")
+    quiet = _lead(conn, "Umbrella")  # owed a review, but nobody is waiting
+    for key, mid, at in ((owed, "a1", "16:00"), (later, "g1", "16:30"), (low, "i1", "15:00"), (told, "h1", "15:30")):
+        _msg(conn, key, mid, "inbound", f"2026-11-10T{at}:00+00:00")
+    for key in (owed, later, told, quiet):
+        _awaiting(conn, key)
+    announced = {told: "2026-11-10T15:30:00+00:00"}
+    keys = lambda attempts: fast_lane.review_keys(conn, announced, attempts, now=NOW, gate_pct=70)  # noqa: E731
+    assert keys({}) == [owed]  # one a tick, oldest message first
+    assert keys({owed: 1}) == [owed]
+    assert keys({owed: fast_lane.MAX_REVIEW_ATTEMPTS}) == [later]
+    conn.execute("UPDATE job_leads SET llm_verdict = 'review' WHERE normalized_key IN (?, ?)", (owed, later))
+    assert keys({}) == []
+
+
 def test_run_sends_once_oldest_first_and_remembers(conn, tmp_path):
     late = _lead(conn, "Globex")
     early = _lead(conn, "Acme")
@@ -231,3 +299,33 @@ def test_the_tick_runs_the_fast_lane_and_survives_its_failure(db, conn, tmp_path
     monkeypatch.setattr(cycle.fast_lane, "run", boom)
     cycle.run_fast_lane(db, tmp_path / "fast.json")
     assert "fast lane failed: RuntimeError('no mailbox')" in capsys.readouterr().err
+
+
+def test_the_tick_reviews_a_waiting_lead_at_once_and_counts_the_attempt(db, conn, tmp_path, monkeypatch, capsys):
+    spec = importlib.util.spec_from_file_location(
+        "comms_fast_cycle_fast_review", Path(__file__).resolve().parents[1] / "scripts" / "comms_fast_cycle.py"
+    )
+    cycle = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = cycle
+    spec.loader.exec_module(cycle)
+    conn.commit()
+    ran: list[list[str]] = []
+    monkeypatch.setattr(cycle.fast_lane, "review_keys", lambda c, state, attempts, **kw: ["acme::data engineer"])
+    monkeypatch.setattr(cycle, "_run", lambda cmd, *, cwd, timeout: ran.append(cmd) or 0)
+    attempts = tmp_path / "reviews.json"
+    cycle.run_fast_lane_review(db, tmp_path / "fast.json", attempts)
+    assert ran[0][1:] == ["scripts/process_awaiting_llm_review.py", "--db", str(db), "--key", "acme::data engineer"]
+    assert json.loads(attempts.read_text()) == {"acme::data engineer": 1}
+    assert "fast lane: full review now for acme::data engineer" in capsys.readouterr().out
+
+    monkeypatch.setattr(cycle, "_run", lambda cmd, *, cwd, timeout: 1)
+    cycle.run_fast_lane_review(db, tmp_path / "fast.json", attempts)
+    assert json.loads(attempts.read_text()) == {"acme::data engineer": 2}
+    assert "fast lane: review of acme::data engineer exited 1" in capsys.readouterr().err
+
+    def boom(*a, **kw):
+        raise RuntimeError("no db")
+
+    monkeypatch.setattr(cycle.fast_lane, "review_keys", boom)
+    cycle.run_fast_lane_review(db, tmp_path / "fast.json", attempts)
+    assert "fast lane review failed: RuntimeError('no db')" in capsys.readouterr().err

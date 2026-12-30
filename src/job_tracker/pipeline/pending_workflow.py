@@ -34,6 +34,7 @@ from job_tracker.pipeline.store import (
     RECRUITER_ORDER_SQL,
     GENERIC_RELAY_ADDRESSES,
     JOB_ALERT_DIGEST_RE,
+    is_linkedin_thread_reply_address,
     is_person_email,
     list_job_conversations,
     name_from_email,
@@ -353,7 +354,10 @@ def _unanswered_inbound(convs: list) -> object | None:
 
 
 def _has_human_recruiter_on_file(conn, job_key: str) -> bool:
-    """True when a named person or non-system email/phone exists for this lead."""
+    """True when the lead has someone to answer (REQUIREMENTS CON-7): a named
+    person, a person's own email address (CON-2: never a job board, a role
+    mailbox such as accommodations@ or jobs@, or a no-reply sender), a
+    LinkedIn thread address, or a phone number."""
     rows = conn.execute(
         """
         SELECT name, email, phone, linkedin_reply_to FROM job_contacts
@@ -372,7 +376,7 @@ def _has_human_recruiter_on_file(conn, job_key: str) -> bool:
             li_reply = ""
         if name and not _is_system_email(email):
             return True
-        if email and not _is_system_email(email):
+        if email and (is_person_email(email) or is_linkedin_thread_reply_address(email)):
             return True
         if li_reply and name:
             return True
@@ -2442,6 +2446,27 @@ def attach_message_freshness(items: list[dict], *, conn) -> None:
             item["lastInboundAt"] = li
 
 
+def _fresh_and_mine(item: dict, tier: int) -> bool:
+    """Whether a freshly arrived card belongs in the new-message tier (CARD-21).
+
+    That tier is for a message Shawn has to act on. A card whose next move
+    is the other side's (sent and waiting, or probably dead) stays in its own
+    tier however new its last message is, so the top of the list never says
+    "wait". So does a posting to review that nobody wrote to him about (a
+    job alert): it is new, but it is not a message.
+    """
+    if tier in (TIER_WAITING, TIER_DEAD):
+        return False
+    if tier == TIER_DECIDE:
+        return bool(
+            item.get("hasRecruiter")
+            or item.get("directRecruiter")
+            or (item.get("recruiterName") or "").strip()
+            or (item.get("recruiterEmail") or "").strip()
+        )
+    return True
+
+
 def annotate_today_order(
     *,
     clarify: list[dict],
@@ -2464,7 +2489,9 @@ def annotate_today_order(
     waiting for a reply → follow-up due → decide → sent and waiting → decline
     (dealbreaker) → probably dead (silent `dead_days`+ or stale active
     status). Cards ≤ `fresh_hours` since first_seen / last inbound go to the
-    new-message tier whatever their stage, newest first. Within any other
+    new-message tier, newest first, when the next move is Shawn's
+    (`_fresh_and_mine`); a card that is waiting on the other side, or a
+    posting nobody wrote to him about, keeps its own tier. Within any other
     tier, cards `lower_priority` says yes to (data engineering leads, Shawn
     2026-12-07) come after every other card. Then leads in `direct_keys`
     (direct recruiter outreach) come first, then the better match.
@@ -2481,7 +2508,7 @@ def annotate_today_order(
         lowered = 1 if lower_priority is not None and lower_priority(item) else 0
         item["lowerPriority"] = bool(lowered)
         fresh = _freshness_hours(item, clock)
-        if fresh is not None and fresh <= window:
+        if fresh is not None and fresh <= window and _fresh_and_mine(item, tier):
             item["todayTier"] = TIER_NEW
             item["todayLabel"] = TODAY_TIERS[TIER_NEW]
             item["newMessage"] = True

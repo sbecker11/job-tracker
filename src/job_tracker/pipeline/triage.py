@@ -23,6 +23,8 @@ digest's extraction isn't re-billed on every `--force` re-triage.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import timezone
+from email.utils import format_datetime, parsedate_to_datetime
 from pathlib import Path
 
 from job_tracker.email.classifier import classify
@@ -39,7 +41,7 @@ from job_tracker.pipeline.llm_extract import DEFAULT_MODEL as DEFAULT_LLM_EXTRAC
 from job_tracker.pipeline.llm_extract import extract_roles_llm, extract_roles_llm_cached
 from job_tracker.pipeline.models import JobLead
 from job_tracker.pipeline.run import choose_apply_url, resolve_jd_text
-from job_tracker.pipeline.self_forward import SelfForwardError, forwarded_block, pick_posting
+from job_tracker.pipeline.self_forward import SelfForwardError, forwarded_block, forwarded_date, pick_posting
 from job_tracker.pipeline.store import (
     DEFAULT_REJECTION_COOLDOWN_DAYS,
     find_recent_rejection,
@@ -439,6 +441,21 @@ def _score_roles(
     return role_outcomes
 
 
+def _poster_date(forwarded: str, forward_date: str) -> str:
+    """The forwarded message's own date as a mail header date, or the
+    forward's date when it has none that can be trusted."""
+    sent = forwarded_date(forwarded)
+    if sent is None:
+        return forward_date
+    try:
+        outer = parsedate_to_datetime(forward_date)
+    except (TypeError, ValueError):
+        return format_datetime(sent)
+    if outer.tzinfo is None:
+        outer = outer.replace(tzinfo=timezone.utc)
+    return forward_date if sent > outer else format_datetime(sent)
+
+
 def forward_as_message(message: EmailMessage) -> EmailMessage | None:
     """The poster's own message inside a forward that names no posting (ING-1d).
 
@@ -447,6 +464,10 @@ def forward_as_message(message: EmailMessage) -> EmailMessage | None:
     keeps the forward's Gmail id and thread so labels land on the forward,
     and takes its sender, subject and body from the forwarded block, so it
     can be matched to a lead or parked like mail the poster sent directly.
+    It is dated when the poster sent it (ING-1g), read from the forwarded
+    Date: line, so an old email forwarded today is not a new message; the
+    forward's own date is kept when that line is missing, unreadable or
+    later than the forward.
     None when the forward has no readable poster or says nothing."""
     try:
         block = forwarded_block(message)
@@ -463,7 +484,7 @@ def forward_as_message(message: EmailMessage) -> EmailMessage | None:
         subject=block.subject,
         body_plain=body,
         thread_id=message.thread_id,
-        date=message.date,
+        date=_poster_date(block.date, message.date),
         to_address=message.to_address,
         label_ids=list(message.label_ids),
         rfc_message_id=message.rfc_message_id,

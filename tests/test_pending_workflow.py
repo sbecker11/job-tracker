@@ -1272,6 +1272,60 @@ def test_today_order_fresh_unmatched_uses_detected_at():
     assert clarify[0]["todayRank"] < decide["readyToApply"][0]["todayRank"]
 
 
+def test_today_order_fresh_card_waiting_on_them_is_not_a_new_message():
+    """CARD-21: the top tier never tells Shawn to wait."""
+    from datetime import datetime, timedelta, timezone
+
+    from job_tracker.pipeline.pending_workflow import (
+        TIER_DEAD,
+        TIER_FOLLOW_UP,
+        TIER_NEW,
+        TIER_WAITING,
+        annotate_today_order,
+    )
+
+    now = datetime(2026, 12, 30, 20, 0, tzinfo=timezone.utc)
+    fresh = (now - timedelta(hours=2)).isoformat()
+    clarify = [{"normalizedKey": "reply-me", "replyDue": True, "unansweredDays": 0, "lastInboundAt": fresh}]
+    wait = [
+        {"normalizedKey": "just-applied", "followUpDue": False, "waitingDays": 0, "status": "applied", "firstSeenAt": fresh},
+        {"normalizedKey": "stale", "staleActive": True, "waitingDays": 50, "status": "applied", "lastInboundAt": fresh},
+        {"normalizedKey": "due", "followUpDue": True, "waitingDays": 8, "status": "applied", "lastInboundAt": fresh},
+    ]
+    annotate_today_order(
+        clarify=clarify, send_resume=[], wait_schedule=wait, decide_apply={}, now=now, fresh_hours=24
+    )
+    tiers = {i["normalizedKey"]: i["todayTier"] for i in [*clarify, *wait]}
+    assert tiers["reply-me"] == TIER_NEW
+    assert tiers["just-applied"] == TIER_WAITING
+    assert tiers["stale"] == TIER_DEAD
+    assert wait[0].get("newMessage") is not True
+    # A follow-up that is due is Shawn's move, so a fresh one still leads.
+    assert tiers["due"] == TIER_NEW != TIER_FOLLOW_UP
+    assert clarify[0]["todayRank"] < wait[0]["todayRank"]
+
+
+def test_today_order_fresh_posting_nobody_sent_is_not_a_new_message():
+    """CARD-21: a job-alert posting is new, but nobody wrote to Shawn."""
+    from datetime import datetime, timedelta, timezone
+
+    from job_tracker.pipeline.pending_workflow import TIER_APPLY, TIER_DECIDE, TIER_NEW, annotate_today_order
+
+    now = datetime(2026, 12, 30, 20, 0, tzinfo=timezone.utc)
+    fresh = (now - timedelta(hours=3)).isoformat()
+    decide = {
+        "jdUnresolved": [{"normalizedKey": "alert", "hasRecruiter": False, "recruiterName": "", "firstSeenAt": fresh}],
+        "needsDecision": [{"normalizedKey": "pitch", "hasRecruiter": True, "firstSeenAt": fresh}],
+        "readyToApply": [{"normalizedKey": "ready", "hasRecruiter": False, "firstSeenAt": fresh}],
+    }
+    annotate_today_order(clarify=[], send_resume=[], wait_schedule=[], decide_apply=decide, now=now, fresh_hours=24)
+    assert decide["jdUnresolved"][0]["todayTier"] == TIER_DECIDE
+    assert decide["jdUnresolved"][0].get("newMessage") is not True
+    assert decide["needsDecision"][0]["todayTier"] == TIER_NEW
+    # A package that has just become ready is Shawn's move: it still leads.
+    assert decide["readyToApply"][0]["todayTier"] == TIER_NEW != TIER_APPLY
+
+
 def test_call_logged_lead_channel_is_sms_not_email():
     from job_tracker.pipeline.pending_workflow import _channel_from_addresses
 

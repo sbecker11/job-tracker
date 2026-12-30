@@ -450,7 +450,7 @@ def test_quiet_tick_holds_the_lock_records_state_and_alerts_nobody(tick, capsys)
     rc = tick.run("--skip-classify")
 
     assert rc == 0
-    assert tick.step_calls == [{"db": tick.db, "skip_classify": True}]
+    assert tick.step_calls == [{"db": tick.db, "skip_classify": True, "state_dir": tick.state.parent}]
     assert tick.lock_was_held is True
     assert tick.lock_is_free()
     assert tick.saved() == {"kept": "yes", "last_alert_count": 0, "last_max_conversation_id": 0, "last_errors": []}
@@ -466,7 +466,7 @@ def test_new_inbound_message_notifies_and_opens_the_page(tick, capsys):
     rc = tick.run()
 
     assert rc == 0
-    assert tick.step_calls == [{"db": tick.db, "skip_classify": False}]
+    assert tick.step_calls == [{"db": tick.db, "skip_classify": False, "state_dir": tick.state.parent}]
     assert tick.notified == [("Lead reply: Acme", "Data Engineer — Are you free Friday?")]
     assert tick.opened == 1
     assert tick.saved()["last_alert_count"] == 1

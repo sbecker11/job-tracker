@@ -68,6 +68,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--output-root", type=Path, default=DEFAULT_OUTPUT_ROOT)
     ap.add_argument("--framework", type=Path, default=DEFAULT_FRAMEWORK_PATH)
     ap.add_argument("--limit", type=int, help="Max number of leads to process this run")
+    ap.add_argument(
+        "--key",
+        action="append",
+        default=[],
+        help="Only this lead (normalized key); repeatable. The fast lane uses it to review a lead "
+        "whose recruiter is waiting without sweeping the rest (ALERT-3).",
+    )
     ap.add_argument("--dry-run", action="store_true", help="List what would be processed without calling the API")
     args = ap.parse_args(argv)
 
@@ -79,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
 
     conn = connect(args.db)
     candidates = list_leads_awaiting_full_llm_review(conn, gate_pct)
+    if args.key:
+        candidates = [c for c in candidates if c["normalized_key"] in set(args.key)]
     rejected_recently = []
     for lead in candidates:
         hit = find_recent_rejection(conn, lead["company"], lead["title"])

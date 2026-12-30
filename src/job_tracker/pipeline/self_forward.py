@@ -28,7 +28,10 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime, parsedate_to_datetime
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
 
 from job_tracker.email.models import EmailMessage, ExtractedRole
 from job_tracker.pipeline.models import JobContact
@@ -119,6 +122,7 @@ class _Layer:
     address: str
     subject: str
     lines: list[str] = field(default_factory=list)
+    date: str = ""
 
 
 @dataclass
@@ -132,6 +136,8 @@ class ForwardedBlock:
     lines: list[str] = field(default_factory=list)
     address: str = ""
     messages: int = 1
+    # The Date: (or Sent:) line of the poster's newest message, as written.
+    date: str = ""
 
 
 @dataclass
@@ -194,7 +200,14 @@ def _layers(message: EmailMessage) -> list[_Layer]:
         if marker or bare_header:
             headers, i = _read_headers(raw, i + 1 if marker else i)
             sender = headers.get("from", "")
-            layers.append(_Layer(sender, _address_in(sender), headers.get("subject", "")))
+            layers.append(
+                _Layer(
+                    sender,
+                    _address_in(sender),
+                    headers.get("subject", ""),
+                    date=headers.get("date") or headers.get("sent") or "",
+                )
+            )
             continue
         wrote = _wrote_line(raw, i)
         if wrote is not None:
@@ -235,8 +248,63 @@ def forwarded_block(message: EmailMessage) -> ForwardedBlock:
         subject = _FORWARD_SUBJECT_RE.sub("", subject).strip()
     lines = [ln for layer in theirs for ln in layer.lines]
     return ForwardedBlock(
-        sender=poster.sender, subject=subject, lines=lines, address=poster.address, messages=len(theirs)
+        sender=poster.sender,
+        subject=subject,
+        lines=lines,
+        address=poster.address,
+        messages=len(theirs),
+        date=next((layer.date for layer in reversed(theirs) if layer.date), ""),
     )
+
+
+# A forwarded header's date is written in the forwarding mail client's own
+# style and in Shawn's local time, often with a zone abbreviation.
+_LOCAL_TZ = ZoneInfo("America/Denver")
+_ZONE_OFFSET_HOURS = {
+    "UTC": 0, "GMT": 0, "EST": -5, "EDT": -4, "CST": -6, "CDT": -5,
+    "MST": -7, "MDT": -6, "PST": -8, "PDT": -7,
+}  # fmt: skip
+_HEADER_DATE = re.compile(r"\b\d{1,2} [A-Za-z]{3} \d{4} \d{1,2}:\d{2}")
+_WEEKDAY_PREFIX = re.compile(r"(?i)^(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+")
+_TRAILING_ZONE = re.compile(r"\s+([A-Z]{3,4})$")
+_DATE_FORMATS = (
+    "%B %d, %Y %I:%M:%S %p",
+    "%B %d, %Y %I:%M %p",
+    "%b %d, %Y %I:%M:%S %p",
+    "%b %d, %Y %I:%M %p",
+    "%B %d, %Y %H:%M:%S",
+    "%B %d, %Y %H:%M",
+    "%b %d, %Y %H:%M",
+)
+
+
+def forwarded_date(text: str) -> datetime | None:
+    """When the forwarded message was sent, read from its Date: or Sent:
+    line ("November 6, 2026 at 5:39:12 PM MST", "Fri, Nov 6, 2026 at 5:39 PM",
+    "Friday, November 6, 2026 5:39 PM", or a mail header date). A time with
+    no zone is Shawn's local time. None when it can't be read."""
+    text = " ".join((text or "").replace("\u202f", " ").replace("\xa0", " ").split())
+    if not text:
+        return None
+    if _HEADER_DATE.search(text):  # the lenient header parser misreads the other styles
+        try:
+            parsed = parsedate_to_datetime(text)
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=_LOCAL_TZ)
+        except (TypeError, ValueError):
+            return None
+    text = _WEEKDAY_PREFIX.sub("", text).replace(" at ", " ")
+    tz: timezone | ZoneInfo = _LOCAL_TZ
+    zone = _TRAILING_ZONE.search(text)
+    if zone and zone.group(1) not in {"AM", "PM"}:
+        if zone.group(1) in _ZONE_OFFSET_HOURS:
+            tz = timezone(timedelta(hours=_ZONE_OFFSET_HOURS[zone.group(1)]))
+        text = text[: zone.start()]
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).replace(tzinfo=tz)
+        except ValueError:
+            continue
+    return None
 
 
 def posting_url(url: str) -> str:

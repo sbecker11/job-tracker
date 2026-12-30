@@ -55,3 +55,40 @@ def test_no_private_recruiter_order_left():
                 "src/job_tracker/pipeline/find_mail.py"):
         text = (ROOT / rel).read_text()
         assert not re.search(r"FROM job_contacts[^\"]*?ORDER BY (?:id|first_contacted_at)", text, re.S), rel
+
+
+@pytest.mark.parametrize(
+    ("contact", "expected"),
+    [
+        ({"email": "jane.doe@agency.example"}, True),  # a person's own address
+        ({"name": "Jane Doe"}, True),
+        ({"name": "Jane Doe", "email": "jobs@agency.example"}, True),  # a named person at a shared mailbox
+        ({"phone": "801-555-0100"}, True),
+        # A LinkedIn thread with a name on it (intake files the address under linkedin_reply_to).
+        ({"name": "Jane Doe", "email": "1a2b3c4d-0000-4000-8000-123456789abc@reply.linkedin.com"}, True),
+        # Nobody to answer (CON-7): a footer's role mailbox, a job board, a scheduler, a no-reply sender.
+        ({"email": "accommodations@bigco.example"}, False),
+        ({"email": "jobs@board.example"}, False),
+        ({"email": "schedule@interview.bigco.example"}, False),
+        ({"email": "no-reply@ats.example"}, False),
+    ],
+)
+def test_a_lead_has_a_recruiter_only_when_there_is_someone_to_answer(conn, contact, expected):
+    from job_tracker.pipeline.pending_workflow import _has_human_recruiter_on_file
+    from job_tracker.pipeline.store import add_job_contact
+
+    upsert_lead(conn, JobLead(company="Acme", title="Engineer", source_message_id="m1", source_label="linkedin_message"))
+    key = normalize_key("Acme", "Engineer")
+    add_job_contact(conn, JobContact(job_key=key, role="recruiter", **contact))
+    assert _has_human_recruiter_on_file(conn, key) is expected
+
+
+def test_an_address_in_the_body_is_the_contact_only_when_it_is_a_persons():
+    from job_tracker.pipeline.store import contact_addresses_from_inbound
+
+    footer = contact_addresses_from_inbound(
+        from_address="pat.lee@bigco.example", signature_email="accommodations@bigco.example"
+    )
+    assert footer == ("pat.lee@bigco.example", "")
+    signed = contact_addresses_from_inbound(from_address="jobs@board.example", signature_email="pat.lee@bigco.example")
+    assert signed == ("pat.lee@bigco.example", "")

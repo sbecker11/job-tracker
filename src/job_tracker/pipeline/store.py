@@ -2419,6 +2419,7 @@ def is_self_forward(from_address: str, subject: str) -> bool:
 _EMAIL_FORMAT_RE = re.compile(r"^[\w.+'-]+@[\w-]+(?:\.[\w-]+)+$")
 _NOT_A_PERSON_RE = re.compile(
     r"(?i)(?:^|[._-])(press|media|careers?|jobs?|hr|info|support|help|privacy|legal|accommodations?|"
+    r"schedul(?:e|er|ing)|calendar|interviews?|"
     r"talent|recruiting|recruitment|hiring|apply|admin|contact|hello|sales|team|alerts?|"
     r"notifications?|updates|no-?reply|donotreply|mailer-daemon)@|"
     r"no[._-]?reply|marketing|@(?:[\w-]+\.)*linkedin\.com$|@(alerts\.)?talent\.com$|@(mail\.)?greenhouse(-mail)?\.io$|"
@@ -2464,8 +2465,9 @@ JOB_ALERT_DIGEST_RE = re.compile(
 
 # Senders that only ever send automated job alerts or account notices, so
 # their mail is never a person's message, whatever its wording (beBee's
-# single-job alerts are titled "<Title> in <Place> · <Company>").
-_ALERT_ONLY_SENDER_DOMAINS = ("notification.bebee.com",)
+# single-job alerts are titled "<Title> in <Place> · <Company>"; Jobcase's
+# company blasts read "<Name>, <Company> has open roles that may interest you").
+_ALERT_ONLY_SENDER_DOMAINS = ("notification.bebee.com", "jobcase.com")
 
 # LinkedIn relays that carry a person's message: there is someone to answer
 # even though the From address is shared.
@@ -2553,6 +2555,10 @@ def contact_addresses_from_inbound(
     """
     li_reply = linkedin_reply_to_from_header(reply_to)
     email = (signature_email or "").strip()
+    # An address found in the body is the contact only when it is a person's
+    # (CON-2): a footer's accommodations@ or privacy@ line is not the sender.
+    if email and not (is_person_email(email) or is_linkedin_thread_reply_address(email)):
+        email = ""
     if email and is_linkedin_thread_reply_address(email):
         li_reply = li_reply or email.lower()
         email = ""

@@ -3,7 +3,12 @@
 REQUIREMENTS ALERT-1. The 3-minute tick already notices new mail, but its
 notification only shows on mini1's screen. This sends one email per waiting
 recruiter message to Shawn's own reminder address, so it reaches his phone:
-the lead in a line, the fit read, the recruiter's message and how to answer.
+the lead in a line, the fit read, the recruiter's message, the reply draft
+when one is ready, and how to answer.
+
+REQUIREMENTS ALERT-3. A lead whose recruiter is waiting does not wait for the
+hourly cycle: `review_keys` names the ones still owed a full review so the
+tick runs it at once, and the alert is held a few minutes for the draft.
 
 It writes to nobody but Shawn, and it never touches the lead: no status
 change, no conversation row. What it has already told him about is kept in a
@@ -24,6 +29,7 @@ from zoneinfo import ZoneInfo
 from dotenv import dotenv_values
 
 from job_tracker.email.imap_reader import ImapAccount
+from job_tracker.pipeline import llm_reply
 from job_tracker.pipeline.jd_review_summary import jd_review_summary
 from job_tracker.pipeline.pending_workflow import (
     _sort_time,
@@ -31,7 +37,7 @@ from job_tracker.pipeline.pending_workflow import (
     unanswered_personal_message,
 )
 from job_tracker.pipeline.spexture_send import build_message, smtp_endpoint
-from job_tracker.pipeline.store import recruiter_contacts
+from job_tracker.pipeline.store import list_leads_awaiting_full_llm_review, recruiter_contacts
 
 LOCAL_TZ = ZoneInfo("America/Denver")
 BUSINESS_DAYS = range(0, 5)  # Monday to Friday
@@ -42,6 +48,14 @@ BUSINESS_END_HOUR = 18
 LOOKBACK_HOURS = 48
 MAX_ALERTS_PER_RUN = 5
 MAX_MESSAGE_CHARS = 1500
+# How long an alert waits for the tick to finish the reply draft. After this
+# it goes out without one: some cards never get a draft.
+DRAFT_WAIT_MINUTES = 10
+# A lead's full review is tried this many times from the tick; after that the
+# hourly cycle owns it, so a review that keeps failing is not paid for every
+# three minutes.
+MAX_REVIEW_ATTEMPTS = 2
+MAX_REVIEWS_PER_RUN = 1
 PAGE_URL = "http://127.0.0.1:3174/"
 _REMINDER_ENV = Path(__file__).resolve().parents[4] / "recruiting-automation" / ".env"
 
@@ -52,6 +66,7 @@ class Alert:
     message_at: str
     subject: str
     body: str
+    has_draft: bool = False
 
 
 def in_business_hours(now: datetime) -> bool:
@@ -82,6 +97,21 @@ def _fit_line(review: dict | None) -> str:
     return line
 
 
+def reply_draft(conn: sqlite3.Connection, job_key: str, message_at: str) -> str:
+    """The AI-written reply for this lead's card (DRAFT-11), when it was
+    written after the message it answers. Empty when there is none yet."""
+    try:
+        row = conn.execute(
+            "SELECT draft, created_at FROM llm_reply_drafts WHERE card_id = ?",
+            (llm_reply._card_id({"normalizedKey": job_key}),),
+        ).fetchone()
+    except sqlite3.OperationalError:  # no draft has ever been stored
+        return ""
+    if row is None or _sort_time(row["created_at"]) < _sort_time(message_at):
+        return ""
+    return (row["draft"] or "").strip()
+
+
 def build_alert(conn: sqlite3.Connection, job_key: str) -> Alert | None:
     """The alert for this lead's unanswered personal message, or None when
     there is none, or the full review already said to pass on the role."""
@@ -104,20 +134,27 @@ def build_alert(conn: sqlite3.Connection, job_key: str) -> Alert | None:
         if channel == "linkedin"
         else "Reply from the page: open the lead, edit the draft, Send message."
     )
-    body = "\n\n".join(
-        [
-            f"{recruiter or 'A recruiter'} wrote by {channel} about {title or 'a role'} at {company}.",
-            _fit_line(review),
-            f"Their message:\n{text or '(no text stored)'}",
-            f"{how}\n{PAGE_URL} (on mini1), find: {company}",
-        ]
-    )
-    return Alert(job_key, message["occurred_at"] or "", f"Recruiter waiting: {company} — {title}".rstrip(" —"), body)
+    message_at = message["occurred_at"] or ""
+    draft = reply_draft(conn, job_key, message_at)
+    parts = [
+        f"{recruiter or 'A recruiter'} wrote by {channel} about {title or 'a role'} at {company}.",
+        _fit_line(review),
+        f"Their message:\n{text or '(no text stored)'}",
+    ]
+    if draft:
+        parts.append(f"Draft reply (not sent; read it before you use it):\n{draft}")
+    parts.append(f"{how}\n{PAGE_URL} (on mini1), find: {company}")
+    subject = f"Recruiter waiting: {company} — {title}".rstrip(" —")
+    return Alert(job_key, message_at, subject, "\n\n".join(parts), has_draft=bool(draft))
 
 
-def pending_alerts(conn: sqlite3.Connection, state: dict, *, now: datetime) -> list[Alert]:
+def pending_alerts(
+    conn: sqlite3.Connection, state: dict, *, now: datetime, hold_for_draft: bool = False
+) -> list[Alert]:
     """Alerts for personal messages that arrived in the last LOOKBACK_HOURS
-    and have not been announced, oldest first."""
+    and have not been announced, oldest first. With `hold_for_draft`, an
+    alert with no reply draft is left out until its message is
+    DRAFT_WAIT_MINUTES old, so the tick has time to write the draft."""
     since = (now - timedelta(hours=LOOKBACK_HOURS)).isoformat()
     keys = [
         r[0]
@@ -133,8 +170,27 @@ def pending_alerts(conn: sqlite3.Connection, state: dict, *, now: datetime) -> l
         alert = build_alert(conn, key)
         if alert is None or state.get(key) == alert.message_at or _sort_time(alert.message_at) < cutoff:
             continue
+        if hold_for_draft and not alert.has_draft:
+            if now - _sort_time(alert.message_at) < timedelta(minutes=DRAFT_WAIT_MINUTES):
+                continue
         alerts.append(alert)
     return sorted(alerts, key=lambda a: _sort_time(a.message_at))
+
+
+def review_keys(
+    conn: sqlite3.Connection, alert_state: dict, attempts: dict, *, now: datetime, gate_pct: float
+) -> list[str]:
+    """Leads with an unannounced recruiter message that are still owed a
+    full review (the hourly sweep's own test), oldest message first, at most
+    MAX_REVIEWS_PER_RUN. A lead already tried MAX_REVIEW_ATTEMPTS times is
+    left to the hourly cycle."""
+    awaiting = {row["normalized_key"] for row in list_leads_awaiting_full_llm_review(conn, gate_pct)}
+    keys = [
+        a.job_key
+        for a in pending_alerts(conn, alert_state, now=now)
+        if a.job_key in awaiting and int(attempts.get(a.job_key) or 0) < MAX_REVIEW_ATTEMPTS
+    ]
+    return keys[:MAX_REVIEWS_PER_RUN]
 
 
 def send_alert(alert: Alert, *, to: str, account: ImapAccount, smtp=smtplib.SMTP_SSL) -> None:
@@ -161,6 +217,7 @@ def run(
     to: str | None = None,
     account: ImapAccount | None = None,
     send=send_alert,
+    hold_for_draft: bool | None = None,
 ) -> list[str]:
     """Send what is pending and remember it. Returns the lines to log.
     Outside business hours nothing is sent and nothing is marked, so a
@@ -172,7 +229,9 @@ def run(
     if not to:
         return ["fast lane: REMINDER_EMAIL is not set, nothing sent"]
     state = load_state(state_path)
-    alerts = pending_alerts(conn, state, now=now)
+    if hold_for_draft is None:
+        hold_for_draft = llm_reply.enabled()
+    alerts = pending_alerts(conn, state, now=now, hold_for_draft=hold_for_draft)
     if not alerts:
         return []
     account = account or ImapAccount.from_env("SPEXTURE")

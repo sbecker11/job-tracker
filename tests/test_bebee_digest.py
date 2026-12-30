@@ -91,6 +91,8 @@ ROLES = "\n".join(
         (BEBEE, "30 jobs matched to you", True),
         (BEBEE, "Software Engineer in Orem · Epic", True),  # alert-only sender
         (BEBEE, "Shawn, You're now Premium! See what you can do - BeBee", True),
+        # Jobcase's company blast: a template, not a recruiter (2026-12-30).
+        ("email@umail.jobcase.com", "Shawn, Adobe has open roles that may interest you", True),
         ("noreply@example.com", "20 new roles on your “Software Engineer” alert", True),
         ("noreply@example.com", "Shawn, a new role just matched your “Data Engineer” alert", True),
         ("noreply@example.com", "Shawn, there's a role that matches 100 %", True),

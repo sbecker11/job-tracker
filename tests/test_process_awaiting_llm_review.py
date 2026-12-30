@@ -318,3 +318,21 @@ def test_recent_rejection_skips_the_lead_without_an_llm_call(seeded_db: Path, mo
     conn.close()
     assert row["status"] == "skipped"
     assert "Auto-skipped before LLM review" in row["notes"]
+
+
+def test_key_limits_the_sweep_to_the_named_leads(monkeypatch, tmp_path: Path, capsys):
+    db_path = tmp_path / "leads.db"
+    conn = connect(db_path)
+    _lead(conn, company="WaferWire")
+    _lead(conn, company="Globex")
+    conn.close()
+    seen: list[str] = []
+    monkeypatch.setattr(
+        process_awaiting_llm_review,
+        "generate_two_tier_package",
+        lambda jd, **kw: seen.append(kw["company"]) or _tier(verdict="review"),
+    )
+    assert sweep_main(["--db", str(db_path), "--key", "globex::software engineer"]) == 0
+    assert seen == ["Globex"]
+    assert sweep_main(["--db", str(db_path), "--key", "nobody::none"]) == 0
+    assert "Nothing awaiting full-LLM-review" in capsys.readouterr().out

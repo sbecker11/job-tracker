@@ -25,6 +25,7 @@ import sqlite3
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +40,9 @@ DEFAULT_DB = REPO_ROOT / "var" / "leads.db"
 DEFAULT_STATE = REPO_ROOT / "var" / "comms_fast_state.json"
 DEFAULT_LOCK = db_lock.DEFAULT_LOCK_PATH
 FAST_LANE_STATE = "fast_lane_alerts.json"
+FAST_LANE_REVIEWS = "fast_lane_reviews.json"
+# One full review, plus the package when the verdict is pursue.
+FAST_LANE_REVIEW_TIMEOUT_S = 480
 FAULT_REPORT_STATE = "fault_report_state.json"
 UI_URL = "http://127.0.0.1:3174/"
 WORKSPACE = REPO_ROOT.parent
@@ -94,7 +98,7 @@ def _run(cmd: list[str], *, cwd: Path, timeout: int) -> int:
         return 124
 
 
-def run_steps(*, db: Path, skip_classify: bool) -> list[str]:
+def run_steps(*, db: Path, skip_classify: bool, state_dir: Path | None = None) -> list[str]:
     """Run cheap mailbox sweeps. Returns human-readable step error notes."""
     errors: list[str] = []
     jt_py = str(_venv_python(REPO_ROOT))
@@ -213,6 +217,10 @@ def run_steps(*, db: Path, skip_classify: bool) -> list[str]:
         ),
         "triage icloud imap",
     )
+
+    # Before the render, so the page and the reply draft read the review.
+    state_dir = state_dir or db.parent
+    run_fast_lane_review(db, state_dir / FAST_LANE_STATE, state_dir / FAST_LANE_REVIEWS)
 
     note(
         _run(
@@ -364,6 +372,39 @@ def open_ui() -> None:
     subprocess.run(["open", UI_URL], check=False)
 
 
+def run_fast_lane_review(db: Path, alert_state_path: Path, attempts_path: Path) -> None:
+    """Run the full review now for a lead whose recruiter is waiting (ALERT-3),
+    in place of waiting for the hourly sweep. The tick already holds the DB
+    lock. A failure here is logged and never fails the tick."""
+    try:
+        from job_tracker.cli.process_awaiting_llm_review import _llm_review_gate_pct
+        from job_tracker.scoring.scorer import DEFAULT_FRAMEWORK_PATH
+
+        attempts = fast_lane.load_state(attempts_path)
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            keys = fast_lane.review_keys(
+                conn,
+                fast_lane.load_state(alert_state_path),
+                attempts,
+                now=datetime.now(timezone.utc),
+                gate_pct=_llm_review_gate_pct(DEFAULT_FRAMEWORK_PATH),
+            )
+        finally:
+            conn.close()
+        for key in keys:
+            attempts[key] = int(attempts.get(key) or 0) + 1
+            save_state(attempts_path, attempts)
+            print(f"fast lane: full review now for {key}", flush=True)
+            cmd = [str(_venv_python(REPO_ROOT)), "scripts/process_awaiting_llm_review.py", "--db", str(db), "--key", key]
+            rc = _run(cmd, cwd=REPO_ROOT, timeout=FAST_LANE_REVIEW_TIMEOUT_S)
+            if rc != 0:
+                print(f"fast lane: review of {key} exited {rc}", file=sys.stderr, flush=True)
+    except Exception as exc:  # the review still runs in the hourly cycle
+        print(f"fast lane review failed: {exc!r}", file=sys.stderr, flush=True)
+
+
 def run_fast_lane(db: Path, state_path: Path) -> None:
     """Email Shawn about recruiter messages that just arrived (ALERT-1).
     A failure here is logged and never fails the tick."""
@@ -432,7 +473,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         before = take_snapshot(args.db)
-        errors = run_steps(db=args.db, skip_classify=args.skip_classify)
+        errors = run_steps(db=args.db, skip_classify=args.skip_classify, state_dir=args.state.parent)
         alerts = collect_alerts(args.db, before)
 
         if alerts:
