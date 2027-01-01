@@ -716,3 +716,42 @@ def test_inbound_signature_block_still_trimmed_to_closing():
     cleaned = clean_body_for_history(body, summary="", direction="inbound")
     assert cleaned.endswith("Best,")
     assert "jane@example.com" not in cleaned
+
+
+def test_each_message_is_preceded_by_a_dated_full_line_separator(seeded_db: Path, tmp_path: Path):
+    from job_tracker.cli.export_communications import SEPARATOR_WIDTH
+
+    conn = connect(seeded_db)
+    lead = JobLead(company="Acme", title="Engineer", source_message_id="m1", source_label="single-jd")
+    add_job_conversation(
+        conn,
+        JobConversation(
+            job_key=lead.normalized_key,
+            direction="outbound",
+            summary="RE: role",
+            body_text="Hi, happy to chat.\n\nBest,\nShawn\nshawn.becker@spexture.com",
+            occurred_at="2027-01-01T20:05:14+00:00",
+        ),
+    )
+    conn.close()
+    out_root = tmp_path / "out"
+    export_main(["--db", str(seeded_db), "--company", "Acme", "--title", "Engineer", "--output-root", str(out_root)])
+    lines = (out_root / "Acme" / "Engineer" / "communications" / "Communications_Engineer.txt").read_text(
+        encoding="utf-8"
+    ).splitlines()
+    headers = [i for i, line in enumerate(lines) if " — INBOUND (" in line or " — OUTBOUND (" in line]
+    assert len(headers) == 2
+    for i in headers:
+        sep = lines[i - 1]
+        assert sep.startswith("── ") and sep.endswith("───")
+        assert len(sep) == SEPARATOR_WIDTH
+    outbound = next(i for i in headers if "OUTBOUND" in lines[i])
+    assert lines[outbound - 1].startswith("── Fri 2027-01-01 1:05 PM MST ")
+
+
+def test_message_separator_falls_back_for_missing_or_odd_dates():
+    from job_tracker.cli.export_communications import SEPARATOR_WIDTH, message_separator
+
+    assert message_separator("") == "─" * SEPARATOR_WIDTH
+    assert message_separator("sometime in May").startswith("── sometime in May ─")
+    assert message_separator("2026-07-04T18:00:00+00:00").startswith("── Sat 2026-07-04 12:00 PM MDT ")

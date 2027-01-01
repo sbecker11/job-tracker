@@ -32,6 +32,8 @@ import zipfile
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
 from job_tracker.pipeline.llm_apply import DEFAULT_OUTPUT_ROOT, _job_folder, _safe_filename
 from job_tracker.email.models import EmailMessage
 from job_tracker.pipeline.models import JobDocument
@@ -94,6 +96,29 @@ _LINKEDIN_CHROME_LINE_RE = re.compile(
     r"You are receiving LinkedIn notification emails\.?)\s*$"
 )
 _MAIL_LIKE_CHANNELS = frozenset({"email", "linkedin"})
+# A full-width rule before each message, so one party's message is never
+# read as part of the one before it. It carries the message's date and time
+# in Mountain time (Shawn's zone); the header line under it keeps the stored
+# UTC timestamp.
+SEPARATOR_WIDTH = 80
+_LOCAL_TZ = ZoneInfo("America/Denver")
+
+
+def message_separator(occurred_at: str) -> str:
+    """`── Tue 2026-12-29 3:46 PM MST ───…` padded to SEPARATOR_WIDTH."""
+    when = _parse_when(occurred_at)
+    if when is None:
+        label = (occurred_at or "").strip()
+    else:
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        local = when.astimezone(_LOCAL_TZ)
+        hour = local.strftime("%I").lstrip("0")
+        label = f"{local:%a %Y-%m-%d} {hour}:{local:%M %p %Z}"
+    if not label:
+        return "─" * SEPARATOR_WIDTH
+    head = f"── {label} "
+    return head + "─" * max(3, SEPARATOR_WIDTH - len(head))
 _DUP_POINTER_MIN_CHARS = 150
 _DUP_POINTER_RATIO = 0.82
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.I)
@@ -755,6 +780,7 @@ def _render_history(
             else "INBOUND (they wrote)"
         )
         summary = _row_get(convo, "summary") or "(no summary)"
+        lines.append(message_separator(_row_get(convo, "occurred_at")))
         lines.append(f"{convo['occurred_at']} — {direction_label} — {contact_label}")
         lines.append(summary)
         if body and body.strip() != summary.strip():
