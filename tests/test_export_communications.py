@@ -703,3 +703,16 @@ def test_on_disk_rebuild_skips_deleted_leads_set_aside_folders_and_redirect_note
     # The deleted lead's history was not rewritten.
     assert (out_root / "Marriott/Stay_At_Home_Position/communications/Communications_Stay_At_Home_Position.txt"
             ).read_text(encoding="utf-8") == "Stay At Home Position @ Marriott\n"
+
+
+def test_outbound_sign_off_keeps_name_and_email():
+    body = "Hi Pallavi,\n\nHappy to send my résumé now.\n\nBest,\nShawn\nshawn.becker@spexture.com"
+    cleaned = clean_body_for_history(body, summary="RE: Cognizant AWS Architect", direction="outbound")
+    assert cleaned.endswith("Best,\nShawn\nshawn.becker@spexture.com")
+
+
+def test_inbound_signature_block_still_trimmed_to_closing():
+    body = "Hi Shawn,\n\nAre you open to this role?\n\nBest,\nJane Doe\njane@example.com"
+    cleaned = clean_body_for_history(body, summary="", direction="inbound")
+    assert cleaned.endswith("Best,")
+    assert "jane@example.com" not in cleaned

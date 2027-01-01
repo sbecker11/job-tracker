@@ -309,8 +309,12 @@ def _drop_duplicate_snippet(text: str) -> str:
     return stripped
 
 
-def clean_body_for_history(body: str, *, summary: str = "") -> str:
+def clean_body_for_history(body: str, *, summary: str = "", direction: str = "") -> str:
     """Drop quoted history, vendor footers, and HTML/mailto wrapping.
+
+    The signature trim (keep the closing word, drop the contact block) is for
+    other people's mail only: an outbound message is Shawn's own, and its
+    sign-off (name, email) stays in the history file.
 
     Stored `job_conversations.body_text` is left untouched — this is
     export-only so the text file is readable without deleting the archive.
@@ -334,7 +338,7 @@ def clean_body_for_history(body: str, *, summary: str = "") -> str:
     if boiler:
         text = text[: boiler.start()].rstrip()
     text = re.split(r"(?is)\n?Thanks\s*&\s*Regards\b", text, maxsplit=1)[0].rstrip()
-    sig = _SIGNATURE_RE.search(text)
+    sig = None if (direction or "").lower() == "outbound" else _SIGNATURE_RE.search(text)
     if sig:
         closing = re.match(
             r"(?i)\n?(Thanks(?:\s*&\s*Regards)?|Best(?:\s*regards)?|Regards|Sincerely)\s*,?",
@@ -368,8 +372,8 @@ def _near_duplicate(a, b) -> bool:
     same_direction = _row_get(a, "direction") == _row_get(b, "direction")
     ta, tb = _parse_when(_row_get(a, "occurred_at")), _parse_when(_row_get(b, "occurred_at"))
     close = bool(ta and tb and abs((ta - tb).total_seconds()) <= _DUP_WINDOW_SECONDS)
-    fa = _body_fingerprint(clean_body_for_history(_row_get(a, "body_text"), summary=_row_get(a, "summary")))
-    fb = _body_fingerprint(clean_body_for_history(_row_get(b, "body_text"), summary=_row_get(b, "summary")))
+    fa = _body_fingerprint(clean_body_for_history(_row_get(a, "body_text"), summary=_row_get(a, "summary"), direction=_row_get(a, "direction")))
+    fb = _body_fingerprint(clean_body_for_history(_row_get(b, "body_text"), summary=_row_get(b, "summary"), direction=_row_get(b, "direction")))
     if not fa and not fb:
         return close
     if not fa or not fb:
@@ -383,8 +387,8 @@ def _near_duplicate(a, b) -> bool:
 
 def _prefer_copy(a, b):
     """Keep the copy with usable body; prefer Gmail hex ids over imap:."""
-    ca = clean_body_for_history(_row_get(a, "body_text"), summary=_row_get(a, "summary"))
-    cb = clean_body_for_history(_row_get(b, "body_text"), summary=_row_get(b, "summary"))
+    ca = clean_body_for_history(_row_get(a, "body_text"), summary=_row_get(a, "summary"), direction=_row_get(a, "direction"))
+    cb = clean_body_for_history(_row_get(b, "body_text"), summary=_row_get(b, "summary"), direction=_row_get(b, "direction"))
     if bool(ca) != bool(cb):
         return b if cb else a
     a_imap = _row_get(a, "message_id").startswith("imap:")
@@ -420,7 +424,7 @@ def omit_empty_email_husk(row) -> bool:
     if (_row_get(row, "channel") or "email") != "email":
         return False
     summary = _row_get(row, "summary").strip()
-    cleaned = clean_body_for_history(_row_get(row, "body_text"), summary=summary)
+    cleaned = clean_body_for_history(_row_get(row, "body_text"), summary=summary, direction=_row_get(row, "direction"))
     if cleaned:
         return False
     if summary.startswith("Inbound ") or "Shawn " in summary:
@@ -731,7 +735,7 @@ def _render_history(
         cleaned_bodies.append(
             _forwarded_alert_text(raw, summary)
             or _alert_digest_text(raw, summary, company=company, title=title)
-            or clean_body_for_history(raw, summary=summary)
+            or clean_body_for_history(raw, summary=summary, direction=_row_get(convo, "direction"))
         )
     cleaned_bodies = replace_duplicate_job_descriptions(cleaned_bodies)
     cleaned_bodies = replace_duplicate_bodies(
