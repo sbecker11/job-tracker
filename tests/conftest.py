@@ -87,3 +87,11 @@ def _no_fast_lane_mail(tmp_path, monkeypatch):
     monkeypatch.setattr(fast_lane, "_REMINDER_ENV", tmp_path / "no-reminder.env")
     for name in ("HOST", "PORT", "USER", "PASSWORD"):
         monkeypatch.delenv(f"SPEXTURE_IMAP_{name}", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_sent_record(tmp_path, monkeypatch):
+    """No test reads or writes the real record of sent mail (LOG-8)."""
+    from job_tracker.pipeline import spexture_send
+
+    monkeypatch.setattr(spexture_send, "SENT_RECORD_PATH", tmp_path / "sent-record.json")

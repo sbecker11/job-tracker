@@ -145,3 +145,38 @@ describe('FindLead', () => {
     expect(host.querySelector('.find-mail-error')!.textContent).toBe('bad json')
   })
 })
+
+describe('FindLead: the / key', () => {
+  function press(target: EventTarget, init: KeyboardEventInit = {}): KeyboardEvent {
+    const event = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true, ...init })
+    target.dispatchEvent(event)
+    return event
+  }
+
+  it('puts the cursor in Find lead from anywhere on the page', async () => {
+    const { host } = await mount(<FindLead onOpenLead={onOpenLead} />)
+    const box = host.querySelector<HTMLInputElement>('#find-lead-q')!
+    const event = press(document.body)
+    expect(event.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(box)
+  })
+
+  it('leaves / alone while typing, with a modifier, or for another key', async () => {
+    const { host } = await mount(<FindLead onOpenLead={onOpenLead} />)
+    const other = document.createElement('textarea')
+    document.body.appendChild(other)
+    other.focus()
+    expect(press(other).defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(other)
+    expect(press(document.body, { metaKey: true }).defaultPrevented).toBe(false)
+    expect(press(document.body, { key: 'a' }).defaultPrevented).toBe(false)
+    other.remove()
+    expect(host.querySelector('#find-lead-q')).toBeTruthy()
+  })
+
+  it('does nothing once Find lead is gone', async () => {
+    await mount(<FindLead onOpenLead={onOpenLead} />)
+    cleanup()
+    expect(press(document.body).defaultPrevented).toBe(false)
+  })
+})

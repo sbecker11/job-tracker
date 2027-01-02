@@ -257,6 +257,23 @@ def _is_auto_ack_conversation(conv) -> bool:
     return bool(_AUTO_ACK_RE.search(blob))
 
 
+# A mail server's delivery-failure report (2027-01-01: Shawn's reply to a
+# recruiter bounced, and the bounce was stored as the recruiter answering).
+_BOUNCE_RE = re.compile(
+    r"(?im)^\s*(?:undelivered mail returned to sender|undeliverable:|delivery status notification"
+    r"|mail delivery (?:failed|failure|subsystem|system)|delivery (?:has )?failed|returned mail"
+    r"|failure notice|message not delivered)\b"
+    r"|your message could not be delivered to one or more recipients"
+    r"|delivery to the following recipients? failed"
+)
+
+
+def _is_bounce_conversation(conv) -> bool:
+    """A mail server saying Shawn's message did not arrive is not the recruiter writing."""
+    blob = f"{conv['summary'] or ''}\n{(conv['body_text'] or '')[:800]}"
+    return bool(_BOUNCE_RE.search(blob))
+
+
 def _human_inbound_conversations(convs: list) -> list:
     return [
         c
@@ -264,6 +281,7 @@ def _human_inbound_conversations(convs: list) -> list:
         if (c["direction"] or "") == "inbound"
         and not _is_digest_conversation(c)
         and not _is_auto_ack_conversation(c)
+        and not _is_bounce_conversation(c)
     ]
 
 
@@ -553,11 +571,11 @@ def _next_action_clarify(
     elif thread_url:
         steps += ["Copy reply", "Open LinkedIn thread", f"Paste & send to {who}"]
     elif channel == "linkedin" and gmail_url:
-        steps += ["Copy reply", f"Reply in Gmail to {who} (LinkedIn continuity copy)"]
+        steps += ["Copy reply", "Open the LinkedIn notification, click its Reply button, paste & send"]
     elif channel == "linkedin":
         steps += ["Copy reply", f"Find {who}'s LinkedIn conversation, paste & send"]
     else:
-        steps += ["Copy reply", f"Reply in Gmail to {who}"]
+        steps += [f"Email {who}: Send message, check it, then Send now (from shawn.becker@spexture.com)"]
     steps.append("Dismiss / marked replied")
 
     if dealbreaker:
@@ -601,9 +619,9 @@ def _route_steps(route: dict | None, who: str) -> list[str]:
         return ["Copy reply", "No reply route on file — open Manage lead → Search for sender"]
     kind = route.get("kind")
     if kind == "compose":
-        return [f"Email {who} (Gmail opens with the reply filled in) and press Send"]
+        return [f"Email {who}: Send message, check it, then Send now (from shawn.becker@spexture.com)"]
     if kind == "company":
-        return ["Email the company inbox (Gmail opens with the reply filled in) and press Send"]
+        return ["Email the company inbox: Send message, check it, then Send now (from shawn.becker@spexture.com)"]
     if kind == "text":
         return [f"Text {who} (check the message, then Send)"]
     if kind == "call":
@@ -616,7 +634,7 @@ def _route_steps(route: dict | None, who: str) -> list[str]:
         return ["Copy reply", f"Open {who}'s LinkedIn profile, click Message, paste & send"]
     if kind == "notification":
         return ["Copy reply", "Open the LinkedIn notification, click its Reply button, paste & send"]
-    return ["Copy reply", f"Reply in Gmail to {who}"]
+    return ["Copy reply", f"No email address on file for {who} — open Manage lead → Search for sender"]
 
 
 def draft_recruiter_followup_ack(
@@ -2892,6 +2910,10 @@ def build_workflow_payload(
     from job_tracker.pipeline.llm_reply import apply_llm_drafts
 
     apply_llm_drafts([*clarify, *send_resume, *wait_schedule], conn)
+    from job_tracker.pipeline.reply_quote import attach_reply_quote
+
+    for item in [*clarify, *send_resume, *wait_schedule]:
+        attach_reply_quote(item, conn)  # DRAFT-12: after the drafts, so each gets it once
     attach_message_freshness(status_items, conn=conn)
     annotate_today_order(
         clarify=clarify,

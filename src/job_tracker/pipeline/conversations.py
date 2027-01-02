@@ -215,9 +215,14 @@ def thread_compose(conn: sqlite3.Connection, job_key: str) -> dict:
         "messageBody": their_message,
     }
     item.update(_send_route_fields(conn, job_key))
+    from job_tracker.pipeline.reply_quote import attach_reply_quote
+
+    item["replyPlan"] = reply_plan(item)
+    item["draftReply"] = f"{greeting_line(recruiter)}\n\n\n\n{SIGNATURE}"
+    attach_reply_quote(item, conn)  # DRAFT-12
     return {
-        "replyPlan": reply_plan(item),
-        "draft": f"{greeting_line(recruiter)}\n\n\n\n{SIGNATURE}",
+        "replyPlan": item["replyPlan"],
+        "draft": item["draftReply"],
         "theirMessage": their_message,
         "jdReview": jd_review_summary(conn, job_key),
     }

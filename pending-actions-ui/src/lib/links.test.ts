@@ -8,7 +8,6 @@ import {
   fillReplyUrl,
   folderHref,
   formatDecidedAt,
-  gmailComposeUrl,
   gmailSearchUrl,
   helperQuery,
   isClientOnServer,
@@ -133,16 +132,6 @@ describe('simple links', () => {
       '/api/view-comms?company=Acme&title=Data%20Engineer&key=companytbd%3A%3Arole%20tbd',
     )
     expect(viewCommunicationsUrl('Acme', 'Data Engineer', '  ')).toBe('/api/view-comms?company=Acme&title=Data%20Engineer')
-  })
-
-  it('fills Gmail compose with recipient, subject, body and the tracked-inbox BCC', () => {
-    const url = new URL(gmailComposeUrl('sam@globex.example', 'RE: ML Engineer', 'Hi Sam,\nThanks.'))
-    expect(url.origin + url.pathname).toBe('https://mail.google.com/mail/u/1/')
-    expect(url.searchParams.get('to')).toBe('sam@globex.example')
-    expect(url.searchParams.get('su')).toBe('RE: ML Engineer')
-    expect(url.searchParams.get('body')).toBe('Hi Sam,\nThanks.')
-    expect(url.searchParams.get('bcc')).toMatch(/@gmail\.com$/)
-    expect(url.searchParams.get('view')).toBe('cm')
   })
 
   it('searches Gmail for a query', () => {
@@ -468,7 +457,7 @@ describe('sendRoutes', () => {
   const sender = { company: 'Acme', title: 'Data Engineer' }
   const THREAD = 'https://www.linkedin.com/messaging/thread/2-test/'
 
-  it('describes an email route the page sends itself, with Gmail as the last resort', () => {
+  it('describes an email route the page sends itself, with no Gmail window at all', () => {
     const [route] = sendRoutes({ plan: plan([{ kind: 'compose', channel: 'email', to: 'pat@acme.example' }]), sender })
     expect(route).toMatchObject({
       channel: 'email',
@@ -482,10 +471,7 @@ describe('sendRoutes', () => {
       'Click "Email Pat", check the recipient, then press Send now. It goes out from shawn.becker@spexture.com.',
     )
     expect(route.email).toEqual({ to: 'pat@acme.example', subject: 'RE: Acme Data Engineer' })
-    const href = new URL(route.href('Hello there'))
-    expect(href.searchParams.get('to')).toBe('pat@acme.example')
-    expect(href.searchParams.get('su')).toBe('RE: Acme Data Engineer')
-    expect(href.searchParams.get('body')).toBe('Hello there')
+    expect(route.href('Hello there')).toBe('')
   })
 
   it('addresses a doctor formally and falls back to the address when no name is known', () => {
@@ -513,14 +499,13 @@ describe('sendRoutes', () => {
     expect(nameIsAddress.button).toBe('Email PAT@acme.example')
   })
 
-  it('describes thread, profile, notification and Gmail-thread routes as copy-then-paste', () => {
+  it('describes thread, profile and notification routes as copy-then-paste', () => {
     const routes = sendRoutes({
       plan: plan([
         { kind: 'thread', channel: 'linkedin', to: THREAD, linkedin: true },
         { kind: 'thread', channel: 'other', to: 'https://ats.example/thread/9' },
         { kind: 'profile', channel: 'linkedin', to: 'https://www.linkedin.com/in/pat-example' },
         { kind: 'notification', channel: 'linkedin', to: 'https://mail.google.com/mail/u/1/#inbox/abc' },
-        { kind: 'gmail_thread', channel: 'email', to: 'https://mail.google.com/mail/u/1/#inbox/def' },
       ]),
       sender,
     })
@@ -529,14 +514,12 @@ describe('sendRoutes', () => {
       'Reply in the thread',
       'Message Pat on LinkedIn',
       'Open LinkedIn notification',
-      'Reply in Gmail',
     ])
     expect(routes.map((r) => r.how)).toEqual([
       'LinkedIn thread',
       'thread',
       'LinkedIn profile',
       'LinkedIn (via the notification email)',
-      'email thread',
     ])
     expect(routes.every((r) => r.prefilled === false)).toBe(true)
     expect(routes.map((r) => r.href('ignored'))).toEqual(routes.map((r) => r.to))
@@ -545,7 +528,6 @@ describe('sendRoutes', () => {
     expect(routes[1].note).toBeUndefined()
     expect(routes[1].channel).toBe('other')
     expect(routes[3].label).toBe('Answer Pat Example on LinkedIn for Acme — Data Engineer')
-    expect(routes[4].label).toBe('Reply in the email thread with Pat Example for Acme — Data Engineer')
   })
 
   it('describes a company inbox, a text and a call', () => {
@@ -561,7 +543,8 @@ describe('sendRoutes', () => {
     expect(routes[0].label).toBe('Send message to Acme Talent <team@acme.example> about Data Engineer')
     expect(routes[0].button).toBe('Email Acme')
     expect(routes[1].label).toBe('Send message to Acme <team@acme.example> about Data Engineer')
-    expect(new URL(routes[0].href('Body')).searchParams.get('to')).toBe('team@acme.example')
+    expect(routes[0].href('Body')).toBe('')
+    expect(routes[0].email).toEqual({ to: 'team@acme.example', subject: expect.any(String) })
     expect(routes[2]).toMatchObject({ button: 'Text Pat', how: 'text', prefilled: true, sendsAndLogs: true })
     expect(routes[2].href('x')).toBe('sms:+15550100142')
     expect(routes[3]).toMatchObject({ button: 'Call Pat', how: 'call', prefilled: false })

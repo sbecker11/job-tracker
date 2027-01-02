@@ -111,14 +111,13 @@ afterEach(() => {
 })
 
 describe('MessageActions: Copy message', () => {
-  it('copies a clean message, says so, and only then turns Send message on', async () => {
+  it('copies a clean message and says so', async () => {
     const onSendOpened = vi.fn()
     const host = await compose({ route: EMAIL, onSendOpened })
     const copy = button(host, 'Copy message')
     expect(copy.className).toBe('btn primary')
-    const off = button(host, 'Send message')
-    expect(off.tagName).toBe('SPAN')
-    expect(off.title).toBe('Copy the message first')
+    // Send message is on from the start: it checks and copies by itself.
+    expect(button(host, 'Send message').tagName).toBe('BUTTON')
 
     await click(copy)
     expect(execCommand).toHaveBeenCalledTimes(1)
@@ -129,27 +128,25 @@ describe('MessageActions: Copy message', () => {
     expect(host.querySelector('.quality-ok')?.textContent).toBe('Quality check passed ✓ — copied.')
     expect(reviewTitle(host)).toBeUndefined()
 
-    const send = button(host, 'Send message') as HTMLAnchorElement
-    expect(send.tagName).toBe('A')
-    const mail = new URL(send.getAttribute('href')!)
-    expect(mail.hostname).toBe('mail.google.com')
-    expect(mail.searchParams.get('to')).toBe('sam@globex.example')
-    expect(mail.searchParams.get('su')).toBe('RE: Globex ML Engineer')
-    expect(mail.searchParams.get('body')).toBe(CLEAN)
-    expect(send.target).toBe('_blank')
+    // Every email goes from the Spexture mailbox through the page, never a Gmail window.
+    const send = button(host, 'Send message')
+    expect(send.tagName).toBe('BUTTON')
     expect(send.title).toBe(EMAIL.step)
+    expect(host.querySelector('a[href*="mail.google.com"]')).toBeNull()
     await click(send)
-    expect(onSendOpened).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('.send-confirm')).not.toBeNull()
   })
 
-  it('an edit after the copy turns Send message off again until the new text is copied', async () => {
+  it('an edit after the copy means the new text is checked and copied again', async () => {
     const host = await compose({ route: EMAIL })
     await click(button(host, 'Copy message'))
-    expect(button(host, 'Send message').tagName).toBe('A')
+    expect(execCommand).toHaveBeenCalledTimes(1)
     await type(area(host), `${CLEAN}\nP.S. Tuesday works.`)
     expect(button(host, 'Copy message')).toBeTruthy()
-    expect(button(host, 'Send message').tagName).toBe('SPAN')
     expect(host.querySelector('.quality-ok')).toBeNull()
+    await click(button(host, 'Send message'))
+    expect(execCommand).toHaveBeenCalledTimes(2)
+    expect(button(host, 'Copied ✓')).toBeTruthy()
   })
 
   it('a click with no mouse press before it (keyboard) copies too, once', async () => {
@@ -180,7 +177,10 @@ describe('MessageActions: Copy message', () => {
     expect(item.querySelector('.quality-suggestion')?.textContent).toContain('never state a figure')
     expect(applyFixButtons(host)).toHaveLength(0)
     expect(button(host, 'Copy message')).toBeTruthy()
-    expect(button(host, 'Send message').title).toBe('Copy the message first')
+    // Send message runs the same check: nothing is copied and nothing opens.
+    await click(button(host, 'Send message'))
+    expect(execCommand).not.toHaveBeenCalled()
+    expect(host.querySelector('.send-confirm')).toBeNull()
   })
 
   it('"Apply fix" rewrites the message and checks it again, one suggestion at a time', async () => {
@@ -221,7 +221,7 @@ describe('MessageActions: Copy message', () => {
     expect(area(host).selectionEnd).toBe(text.length)
     expect(button(host, 'Copied anyway ✓').className).toBe('btn muted')
     expect(button(host, 'Copied ✓')).toBeTruthy()
-    expect(new URL(button(host, 'Send message').getAttribute('href')!).searchParams.get('body')).toBe(text)
+    expect(button(host, 'Send message').tagName).toBe('BUTTON')
     // The suggestions stay up, so this is not reported as a passed check.
     expect(reviewTitle(host)).toBe('Quality check — 2 suggestions before you copy')
     expect(host.querySelector('.quality-ok')).toBeNull()
@@ -256,6 +256,34 @@ describe('MessageActions: Copy message', () => {
   })
 })
 
+describe('MessageActions: Send message on a LinkedIn thread', () => {
+  it('checks and copies the message, then opens the thread, in one click', async () => {
+    const onSendOpened = vi.fn()
+    const host = await compose({ route: THREAD, onSendOpened })
+    const send = button(host, 'Send message') as HTMLAnchorElement
+    expect(send.tagName).toBe('A')
+    expect(send.getAttribute('href')).toBe(THREAD_URL)
+    await click(send)
+    expect(execCommand).toHaveBeenCalledWith('copy')
+    expect(button(host, 'Copied ✓')).toBeTruthy()
+    expect(onSendOpened).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens nothing while the quality check has a suggestion', async () => {
+    const onSendOpened = vi.fn()
+    const host = await compose({ initial: `Hi Sam,\n\nI would need $90/hr.\n\n${SIG}`, route: THREAD, onSendOpened })
+    const send = button(host, 'Send message')
+    await click(send)
+    expect(onSendOpened).not.toHaveBeenCalled()
+    expect(reviewTitle(host)).toBe('Quality check — 1 suggestion before you copy')
+  })
+
+  it('is off with no message', async () => {
+    const host = await compose({ initial: '', route: THREAD })
+    expect(button(host, 'Send message').tagName).toBe('SPAN')
+  })
+})
+
 describe('MessageActions: when the browser will not copy for the page', () => {
   beforeEach(() => {
     execCommand.mockImplementation(() => false)
@@ -267,7 +295,9 @@ describe('MessageActions: when the browser will not copy for the page', () => {
     expect(manualCopyHint(host)?.textContent).toContain('Right-click Copy, or press Command+C or Control+C.')
     expect(manualCopyHint(host)?.getAttribute('role')).toBe('status')
     expect(button(host, 'Copy message')).toBeTruthy()
-    expect(button(host, 'Send message').tagName).toBe('SPAN')
+    // Send message cannot go ahead without the copy either.
+    await click(button(host, 'Send message'))
+    expect(host.querySelector('.send-confirm')).toBeNull()
     expect(host.querySelector('.quality-ok')).toBeNull()
   })
 
@@ -277,7 +307,7 @@ describe('MessageActions: when the browser will not copy for the page', () => {
     await userCopies(area(host))
     expect(manualCopyHint(host)).toBeUndefined()
     expect(button(host, 'Copied ✓')).toBeTruthy()
-    expect(button(host, 'Send message').tagName).toBe('A')
+    expect(button(host, 'Send message').tagName).toBe('BUTTON')
   })
 
   it('does not count a copy of part of the message, or of other text on the page', async () => {
@@ -316,7 +346,7 @@ describe('MessageActions: when the browser will not copy for the page', () => {
     await click(button(host, 'Copy message'))
     expect(button(host, 'Copied ✓')).toBeTruthy()
     expect(manualCopyHint(host)).toBeUndefined()
-    expect(button(host, 'Send message').tagName).toBe('A')
+    expect(button(host, 'Send message').tagName).toBe('BUTTON')
   })
 })
 
@@ -328,7 +358,7 @@ describe('MessageActions: Control+C in the message field', () => {
     await pressKey(area(host), 'c', { ctrlKey: true })
     expect(execCommand).toHaveBeenCalledWith('copy')
     expect(button(host, 'Copied ✓')).toBeTruthy()
-    expect(button(host, 'Send message').tagName).toBe('A')
+    expect(button(host, 'Send message').tagName).toBe('BUTTON')
   })
 
   it('leaves other keys, other modifiers and partial selections alone', async () => {
@@ -385,7 +415,7 @@ describe('MessageActions: Send message', () => {
 
   it('says next to the buttons what the route opens', async () => {
     const mail = await compose({ route: EMAIL })
-    expect(mail.querySelector('.send-how')?.textContent).toBe('opens email, filled in')
+    expect(mail.querySelector('.send-how')?.textContent).toBe('sends from shawn.becker@spexture.com')
     cleanup()
     const thread = await compose({ route: THREAD })
     expect(thread.querySelector('.send-how')?.textContent).toBe('Paste into the thread.')
@@ -440,9 +470,8 @@ describe('MessageActions: sending an email from the page', () => {
     vi.stubGlobal('fetch', fetchMock)
     const host = await compose({ route: EMAIL, messageSentHref: LOG_HREF })
     expect(host.querySelector('.send-how')?.textContent).toBe('sends from shawn.becker@spexture.com')
-    expect(button(host, 'Send message').title).toBe('Copy the message first')
 
-    await click(button(host, 'Copy message'))
+    // No Copy message first: Send message checks and copies it itself.
     const send = button(host, 'Send message')
     expect(send.tagName).toBe('BUTTON')
     await click(send)
@@ -607,7 +636,6 @@ describe('MessageActions: sending an email from the page', () => {
 
     await type(area(host), `${CLEAN} `)
     expect(host.querySelector('.send-confirm')).toBeNull()
-    expect(button(host, 'Send message').tagName).toBe('SPAN')
 
     // Copying again does not reopen it: Send message must be pressed again.
     await click(button(host, 'Copy message'))
@@ -650,11 +678,20 @@ describe('MessageActions: sending an email from the page', () => {
     expect(host.textContent).toContain('It was not logged on the lead.')
   })
 
-  it('with nothing to log the send against, falls back to the compose link', async () => {
+  it('with nothing to log the send against, still sends from Spexture and says it was not logged', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ...SENT, logged: false }))
+    vi.stubGlobal('fetch', fetchMock)
     const host = await compose({ route: EMAIL })
     await click(button(host, 'Copy message'))
-    expect(button(host, 'Send message').tagName).toBe('A')
-    expect(host.querySelector('.send-how')?.textContent).toBe('opens email, filled in')
+    expect(button(host, 'Send message').tagName).toBe('BUTTON')
+    expect(host.querySelector('.send-how')?.textContent).toBe('sends from shawn.becker@spexture.com')
+    await click(button(host, 'Send message'))
+    await click(button(host, 'Send now'))
+    const [call] = sendCalls(fetchMock)
+    expect(call.to).toBe('sam@globex.example')
+    expect(call.log).toBeUndefined()
+    expect(host.textContent).toContain('This message is not on a lead yet, so it was not logged.')
+    expect(host.textContent).not.toContain('Click "Message sent?" to log it.')
   })
 })
 

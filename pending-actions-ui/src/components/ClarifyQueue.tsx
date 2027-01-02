@@ -59,10 +59,10 @@ export function ClarifyQueue({ items }: { items: ClarifyItem[] }) {
               ) : null}
               {item.gmailUrl ? (
                 <a className="btn link" href={item.gmailUrl} target="_blank" rel="noreferrer">
-                  Reply in Gmail
+                  Open in Gmail
                 </a>
               ) : !item.threadUrl ? (
-                <span className="btn disabled">Reply in Gmail</span>
+                <span className="btn disabled">Open in Gmail</span>
               ) : null}
               {dismissUrl(item) && (
                 <a className="btn link muted" href={dismissUrl(item)!}>

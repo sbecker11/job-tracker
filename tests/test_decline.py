@@ -188,7 +188,10 @@ def test_reply_after_decline_surfaces_as_clarify_card(tmp_path: Path):
     assert card["theirReply"] is True
     assert card["todayTier"] == TIER_REPLY
     assert "replied after you declined (Rate too low)" in card["nextAction"]
-    assert card["draftReply"].endswith("Best, Shawn\nshawn.becker@spexture.com")
+    draft, _, quote = card["draftReply"].partition("\n\nIn reply to:\n")
+    assert draft.endswith("Best, Shawn\nshawn.becker@spexture.com")
+    # DRAFT-12: a LinkedIn reply lists the thread's senders and times under the sign-off.
+    assert quote.splitlines()[0].startswith("> Ed Soucie — ")
     assert "declineGreeting" not in card
     assert [r["code"] for r in workflow["declineReasons"]][0] == "not_qualified"
     assert "keep me in mind" in workflow["declineClosing"]

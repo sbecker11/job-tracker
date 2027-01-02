@@ -107,6 +107,9 @@ def _finish(item: dict, conn) -> dict:
         from job_tracker.pipeline.llm_reply import apply_llm_drafts
 
         apply_llm_drafts([item], conn)
+    from job_tracker.pipeline.reply_quote import attach_reply_quote
+
+    attach_reply_quote(item, conn)
     return item
 
 

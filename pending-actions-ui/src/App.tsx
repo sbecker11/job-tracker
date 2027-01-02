@@ -5,6 +5,8 @@ import { ConversationsView } from './components/ConversationsView'
 import { DeclineReasonsContext } from './lib/declineReasons'
 import { FindLead } from './components/FindLead'
 import { FindMailSearch } from './components/FindMailSearch'
+import { LEAD_STATUS_OPTIONS } from './components/ManageLeadStatus'
+import { describeMove, followFrom, rowNumber, type MoveRow } from './lib/leadMove'
 import { ScheduleHealthBanner } from './components/ScheduleHealthBanner'
 import { LocalOnlyBanner } from './components/LocalOnlyBanner'
 import { scrollToLeadRow, serverLocalOnlyAddress } from './lib/links'
@@ -337,10 +339,18 @@ export default function App() {
   }, [])
   const generatedAtRef = useRef('')
   generatedAtRef.current = data?.generatedAt || ''
+  /** The rows as the list shows them, for onLeadActioned (set below). */
+  const shownRowsRef = useRef<MoveRow[]>([])
+  /** The lead a row action was for, followed to its new row once the page
+   * data is rebuilt (2027-01-01). */
+  const followRef = useRef<{ key: string; from: number; name: string; before: string } | null>(null)
+  const [moveNote, setMoveNote] = useState<{ key: string; text: string } | null>(null)
   const onLeadActioned = useCallback((itemId: string, hide: boolean) => {
     if (hide) setHiddenAt((prev) => ({ ...prev, [itemId]: Date.now() }))
     if (actionRegenRef.current) window.clearTimeout(actionRegenRef.current)
     const before = generatedAtRef.current
+    const follow = followFrom(shownRowsRef.current, itemId)
+    followRef.current = follow ? { ...follow, before } : null
     // The helper's CLI rewrites just this lead's card (scripts/refresh_lead_card.py);
     // the regenerating poll picks that up. Full render only if it never lands.
     if (!busyRef.current) {
@@ -612,6 +622,38 @@ export default function App() {
   const filterLabel =
     filterOptions.find((o) => o.id === filter)?.label || 'All work'
 
+  shownRowsRef.current = filtered
+  // Once the rebuilt page data lands, go to the lead's new row and say how
+  // it moved: no hard refresh, no scrolling back, no comparing numbers.
+  useEffect(() => {
+    const follow = followRef.current
+    if (!follow || !data || (data.generatedAt || '') === follow.before) return
+    followRef.current = null
+    let to = rowNumber(filtered, follow.key)
+    let otherList = ''
+    if (!to) {
+      const located = locateLeadFilters(data, follow.key)
+      if (located) {
+        const rows = sortPriorityQueue(filterPriorityQueue(priorityAll, located.stage, located.status), leadSort)
+        to = rowNumber(rows, follow.key)
+        otherList = filterOptions.find((o) => o.id === located.stage)?.label || String(located.stage)
+        setFilter(located.stage)
+        setStatusFilter(located.status)
+      }
+    }
+    const item = priorityAll.find((i) => i.normalizedKey === follow.key)
+    const status = item?.status ? LEAD_STATUS_OPTIONS.find((o) => o.value === item.status)?.label || item.status : ''
+    setMoveNote({
+      key: follow.key,
+      text: describeMove({ name: follow.name, from: follow.from, to, section: item?.todayLabel, status, otherList }),
+    })
+    if (to) {
+      setView('tasks')
+      setHighlightKey(follow.key)
+      scrollToLeadRow(follow.key)
+    }
+  }, [data, filtered, priorityAll, filterOptions, leadSort])
+
   const duplicateFocusLabel = duplicatesFocusKey
     ? priorityAll.find((i) => i.normalizedKey === duplicatesFocusKey)?.title ||
       priorityAll.find((i) => i.duplicateOfKey === duplicatesFocusKey)?.duplicateOfTitle ||
@@ -621,6 +663,9 @@ export default function App() {
   return (
     <DeclineReasonsContext.Provider value={data?.declineReasons ?? NO_DECLINE_REASONS}>
     <div className="app">
+      {/* The header and Find lead stay on screen however far down the list
+          Shawn is, and "/" jumps to the search box (2027-01-01). */}
+      <div className="sticky-top">
       <header className="top">
         <div>
           <h1>Pending actions</h1>
@@ -669,6 +714,18 @@ export default function App() {
       </header>
 
       <FindLead onOpenLead={onJumpToSurvivor} />
+      {moveNote && (
+        <div className="move-note" role="status">
+          <span>{moveNote.text}</span>
+          <button type="button" className="btn link" onClick={() => scrollToLeadRow(moveNote.key)}>
+            Show it
+          </button>
+          <button type="button" className="btn link muted" aria-label="Dismiss" onClick={() => setMoveNote(null)}>
+            ×
+          </button>
+        </div>
+      )}
+      </div>
 
       <FindMailSearch onOpenLead={onJumpToSurvivor} />
 

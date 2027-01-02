@@ -149,6 +149,26 @@ def run_steps(*, db: Path, skip_classify: bool, state_dir: Path | None = None) -
         "scan recruiting",
     )
 
+    # Replies Shawn sends straight from the Spexture mailbox (Mail.app,
+    # webmail): its Sent folder, over IMAP (REQUIREMENTS LOG-7).
+    note(
+        _run(
+            [
+                jt_py,
+                "scripts/scan_spexture_sent.py",
+                "--db",
+                str(db),
+                "--newer-than",
+                "3",
+                "--limit",
+                "40",
+            ],
+            cwd=REPO_ROOT,
+            timeout=90,
+        ),
+        "scan spexture sent",
+    )
+
     note(
         _run(
             [

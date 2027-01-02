@@ -145,6 +145,24 @@ export function MessageActions({
     setReview(issues)
     if (!issues.length) doCopy(text, anchor)
   }
+  /** Send message before Copy message (2027-01-01): run the same quality
+   * check and copy first. True when the message is checked and on the
+   * clipboard, so the send can go ahead; false leaves the review showing. */
+  const copyForSend = (anchor: HTMLElement): boolean => {
+    if (copied) return true
+    const issues = checkMessage(text, quality)
+    setReview(issues)
+    if (issues.length) return false
+    const ok = copyMessageText(text, anchor)
+    if (ok || copiedByEvent.current) {
+      copiedByEvent.current = false
+      setCopyFailed(false)
+      setCopiedText(text)
+      return true
+    }
+    setCopyFailed(true)
+    return false
+  }
   const copyOnPointerDown = (anchor: HTMLElement, run: (anchor: HTMLElement) => void) => {
     copiedOnPointer.current = true
     run(anchor)
@@ -187,30 +205,36 @@ export function MessageActions({
       })
   }
 
-  // An email route whose send can be logged goes out from the page itself, from
-  // the Spexture mailbox, after a confirm step (REQUIREMENTS ROUTE-9).
-  const direct = route?.email && messageSentHref && isLoggedSendHref(messageSentHref) ? route.email : undefined
+  // Every email route goes out from the page itself, from the Spexture mailbox,
+  // after a confirm step (REQUIREMENTS ROUTE-9). Nothing opens a Gmail window.
+  // A card not yet on a lead has no Message sent? link: it is sent, not logged.
+  const direct = route?.email
+  const canLog = Boolean(messageSentHref && isLoggedSendHref(messageSentHref))
   const mentionsAttachment = /\battach/i.test(text)
   const openConfirm = () => {
     setAttach(Boolean(packageFolder) && mentionsAttachment)
     setSendError('')
     setConfirmFor(text)
   }
-  const confirming = copied && confirmFor === text && !emailed
+  const confirming = confirmFor === text && !emailed
   const sendNow = () => {
     if (!direct || !confirming || sendingRef.current) return
     sendingRef.current = true
     setSending(true)
     setSendError('')
-    void sendEmailFromPage(direct, text, { logHref: messageSentHref, attachFolder: attach ? packageFolder : undefined })
+    void sendEmailFromPage(direct, text, {
+      logHref: canLog ? messageSentHref : undefined,
+      attachFolder: attach ? packageFolder : undefined,
+    })
       .then((sent) => {
         const parts = [`Sent to ${sent.to} from ${sent.from}`]
         if (sent.attached.length) parts.push(`with ${sent.attached.join(' and ')}`)
         let note = `${parts.join(' ')}.`
-        if (!sent.logged) note += ` It was not logged on the lead${sent.logError ? `: ${sent.logError}` : '.'}`
+        if (!canLog) note += ' This message is not on a lead yet, so it was not logged.'
+        else if (!sent.logged) note += ` It was not logged on the lead${sent.logError ? `: ${sent.logError}` : '.'}`
         if (!sent.filed) note += ' No copy was filed in the Sent folder.'
         if (sent.warning) note += ` ${sent.warning}`
-        if (!sent.logged) note += ' Click "Message sent?" to log it.'
+        if (canLog && !sent.logged) note += ' Click "Message sent?" to log it.'
         setSendNote(note)
         setConfirmFor(null)
         setEmailed(true)
@@ -246,32 +270,42 @@ export function MessageActions({
           {copied ? 'Copied ✓' : 'Copy message'}
         </button>
         {direct ? (
-          copied && !messageSent && !emailed ? (
-            <button type="button" className="btn" onClick={openConfirm} title={route?.step}>
+          hasText && !messageSent && !emailed ? (
+            <button
+              type="button"
+              className="btn"
+              onClick={(e) => {
+                if (copyForSend(e.currentTarget)) openConfirm()
+              }}
+              title={route?.step}
+            >
               Send message
             </button>
           ) : (
-            <span className="btn disabled" title={messageSent || emailed ? 'Already sent' : 'Copy the message first'}>
+            <span className="btn disabled" title={messageSent || emailed ? 'Already sent' : 'Write the message first'}>
               Send message
             </span>
           )
-        ) : route && sendHref ? (
-          copied ? (
-            <a
-              className="btn"
-              href={sendHref}
-              target={route.sendsAndLogs ? undefined : '_blank'}
-              rel="noreferrer"
-              title={route.step}
-              onClick={route.sendsAndLogs ? logMessage : onSendOpened}
-            >
-              Send message
-            </a>
-          ) : (
-            <span className="btn disabled" title="Copy the message first">
-              Send message
-            </span>
-          )
+        ) : route && sendHref && hasText ? (
+          <a
+            className="btn"
+            href={sendHref}
+            target={route.sendsAndLogs ? undefined : '_blank'}
+            rel="noreferrer"
+            title={route.step}
+            onClick={(e) => {
+              // Checks and copies the message first, so one click is enough;
+              // with a suggestion showing, nothing opens.
+              if (!copyForSend(e.currentTarget)) {
+                e.preventDefault()
+                return
+              }
+              if (route.sendsAndLogs) logMessage()
+              else onSendOpened?.()
+            }}
+          >
+            Send message
+          </a>
         ) : (
           <span
             className="btn disabled"

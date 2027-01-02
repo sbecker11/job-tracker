@@ -99,18 +99,10 @@ export function viewCommunicationsUrl(
 
 /**
  * The Gmail account-switcher slot (the "u/1" in https://mail.google.com/mail/u/1/...)
- * used for Gmail searches and the last-resort compose window. It is not the
+ * used for Gmail searches (reading only; nothing is sent from Gmail). It is not the
  * Spexture mailbox, which is hosted outside Google.
  */
 const RECRUITER_REPLY_ACCOUNT_SLOT = 1
-
-/**
- * The recruiting-automation's tracked inbox (RECRUITING_GMAIL_USER in
- * reply_continuity.py). BCC'd on every recruiter-email send so the Sent-folder
- * scanner (comms_fast_cycle.py) can see this reply even though it's sent from
- * the Spexture account, not this inbox itself.
- */
-const RECRUITER_REPLY_BCC = 'shawnbecker.recruiting@gmail.com'
 
 /** The address every recruiter reply is sent from. */
 export const SPEXTURE_FROM = 'shawn.becker@spexture.com'
@@ -168,21 +160,6 @@ export async function sendEmailFromPage(
     logError: payload.logError,
     warning: payload.warning,
   }
-}
-
-/** Gmail compose in the browser. Spexture mail is not a Google account, so this
- * window belongs to another address: the last resort, not the normal way to send. */
-export function gmailComposeUrl(to: string, subject: string, body: string): string {
-  const params = new URLSearchParams({
-    view: 'cm',
-    fs: '1',
-    tf: '1',
-    to,
-    bcc: RECRUITER_REPLY_BCC,
-    su: subject,
-    body,
-  })
-  return `https://mail.google.com/mail/u/${RECRUITER_REPLY_ACCOUNT_SLOT}/?${params.toString()}`
 }
 
 /** Query string for the tools/<name>/ URL-scheme helpers. Not URLSearchParams:
@@ -384,7 +361,7 @@ export function senderSearchLinks(sender: SenderInfo): { label: string; href: st
 
 /** One way to reach the recipient, as decided server-side (pipeline/reply_plan.py). */
 export interface ReplyRoute {
-  kind: 'compose' | 'thread' | 'profile' | 'notification' | 'gmail_thread' | 'company' | 'text' | 'call'
+  kind: 'compose' | 'thread' | 'profile' | 'notification' | 'company' | 'text' | 'call'
   channel: 'email' | 'linkedin' | 'other'
   to: string
   /** thread: the link is a LinkedIn conversation. */
@@ -480,7 +457,8 @@ export function sendRoutes(t: MessageTarget): SendRoute[] {
           step: `Click "${button}", check the recipient, then press Send now. It goes out from ${SPEXTURE_FROM}.`,
           prefilled: true,
           email: { to, subject: plan.subject },
-          href: (text) => gmailComposeUrl(to, plan.subject, text),
+          // Sent by the page from the Spexture mailbox (ROUTE-9); never a Gmail window.
+          href: () => '',
         }
       }
       case 'thread': {
@@ -523,19 +501,6 @@ export function sendRoutes(t: MessageTarget): SendRoute[] {
           href: () => to,
         }
       }
-      case 'gmail_thread': {
-        const button = 'Reply in Gmail'
-        return {
-          channel: 'email',
-          label: `Reply in the email thread with ${who}${forPart}`,
-          button,
-          how: 'email thread',
-          to,
-          step: `Click "${button}". The email thread opens and the message is copied. Click Reply, paste it and press Send.`,
-          prefilled: false,
-          href: () => to,
-        }
-      }
       case 'company': {
         const org = (r.name || company || to).trim()
         const button = `Email ${company || to}`
@@ -548,7 +513,8 @@ export function sendRoutes(t: MessageTarget): SendRoute[] {
           step: `Click "${button}", check the recipient, then press Send now. It goes out from ${SPEXTURE_FROM}.`,
           prefilled: true,
           email: { to, subject: plan.subject },
-          href: (text) => gmailComposeUrl(to, plan.subject, text),
+          // Sent by the page from the Spexture mailbox (ROUTE-9); never a Gmail window.
+          href: () => '',
         }
       }
       case 'text': {

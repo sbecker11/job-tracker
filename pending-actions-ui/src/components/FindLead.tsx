@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 
 /** One lead from GET /api/find-lead (pipeline/find_lead.py). */
 export type FoundLead = {
@@ -30,6 +30,24 @@ async function fetchFindLead(query: string): Promise<FindLeadResult> {
   return (await res.json()) as FindLeadResult
 }
 
+/** True when a key press belongs to a field Shawn is typing in. */
+function typingIn(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el || !el.tagName) return false
+  const tag = el.tagName.toLowerCase()
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable
+}
+
+/** "/" anywhere on the page (not while typing) puts the cursor in Find lead. */
+export function onSlashFocus(event: KeyboardEvent): void {
+  if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey || typingIn(event.target)) return
+  const box = document.getElementById('find-lead-q') as HTMLInputElement | null
+  if (!box) return
+  event.preventDefault()
+  box.focus()
+  box.select()
+}
+
 /** "following_up" → "following up", for the Open lead button. */
 export function statusLabel(status: string): string {
   return (status || 'unknown').replace(/_/g, ' ')
@@ -38,6 +56,10 @@ export function statusLabel(status: string): string {
 /** "Find lead" (2026-12-28): every lead, any status, by company, title or
  * recruiter — each with a short history and an Open lead (status) button. */
 export function FindLead({ onOpenLead }: { onOpenLead: (normalizedKey: string) => void }) {
+  useEffect(() => {
+    window.addEventListener('keydown', onSlashFocus)
+    return () => window.removeEventListener('keydown', onSlashFocus)
+  }, [])
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -79,7 +101,7 @@ export function FindLead({ onOpenLead }: { onOpenLead: (normalizedKey: string) =
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Company, title or recruiter — e.g. adobe forward"
+            placeholder="Company, title or recruiter — e.g. adobe forward  (press / to jump here)"
             autoComplete="off"
           />
           <button type="submit" className="btn link regen-btn" disabled={busy}>

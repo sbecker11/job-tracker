@@ -284,7 +284,8 @@ describe('ConversationsView open thread', () => {
     const area = host.querySelector<HTMLTextAreaElement>('.thread-compose textarea')!
     expect(area.value).toBe(REPLY)
     expect(button('Copy message')).toBeTruthy()
-    expect(button('Send message').className).toContain('disabled')
+    // Send message is on at once: it checks and copies the message itself.
+    expect(button('Send message').className).not.toContain('disabled')
     expect(button('Message sent?')).toBeTruthy()
     expect(host.querySelector('.thread-compose')?.textContent).not.toContain('Latest received messages')
   })

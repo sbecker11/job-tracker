@@ -16,7 +16,8 @@ def test_email_card_never_says_linkedin():
         channel="email", recruiter_name="Pat", gmail_url="https://mail.google.com/x"
     )
     assert "LinkedIn" not in text
-    assert "Reply in Gmail to Pat" in text
+    assert "Gmail" not in text
+    assert "Email Pat: Send message" in text and "from shawn.becker@spexture.com" in text
 
 
 def test_linkedin_without_link_never_says_open_thread():
@@ -37,7 +38,8 @@ def test_linkedin_email_bridge_uses_continuity_copy():
     text = _next_action_clarify(
         channel="linkedin", recruiter_name="Pat", gmail_url="https://mail.google.com/x"
     )
-    assert "LinkedIn continuity copy" in text
+    assert "Open the LinkedIn notification, click its Reply button" in text
+    assert "Reply in Gmail" not in text
     assert "Open LinkedIn thread" not in text
 
 
@@ -59,9 +61,9 @@ def test_steps_are_numbered_without_gaps():
 def test_plan_routes_drive_the_send_step():
     compose = _next_action_clarify(
         channel="email", recruiter_name="Pat", gmail_url="https://mail.google.com/x",
-        routes=[{"kind": "compose", "to": "pat@agency.example"}, {"kind": "gmail_thread", "to": "x"}],
+        routes=[{"kind": "compose", "to": "pat@agency.example"}],
     )
-    assert "Email Pat (Gmail opens with the reply filled in)" in compose
+    assert "Email Pat: Send message, check it, then Send now (from shawn.becker@spexture.com)" in compose
     assert "Copy reply" not in compose
 
     thread = _next_action_clarify(

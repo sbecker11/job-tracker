@@ -23,8 +23,10 @@ host with ``imap.`` replaced by ``smtp.``, port 465.
 
 from __future__ import annotations
 
+import hashlib
 import imaplib
 import ipaddress
+import json
 import mimetypes
 import os
 import re
@@ -50,6 +52,10 @@ MAX_BODY_CHARS = 20_000
 # The same message to the same person within this many seconds is a double
 # click or a retry of a request that did go through: refuse it.
 REPEAT_WINDOW_SECONDS = 120
+# LOG-8: every message that went is recorded on disk, so the same text to the
+# same person is refused for a week, across restarts of the page's server.
+SENT_RECORD_PATH = Path(__file__).resolve().parents[3] / "var" / "spexture_sent_record.json"
+SENT_RECORD_SECONDS = 7 * 86400
 
 _ADDRESS_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 _OWN_ADDRESS_RE = re.compile(r"(?i)@spexture\.com$|^shawnbecker\.recruiting@|^scbboston@|^sbecker@alum\.mit\.edu$")
@@ -151,15 +157,57 @@ def _checked(to: str, subject: str, body: str) -> tuple[str, str, str]:
     return to, subject, body
 
 
+def _fingerprint(to: str, body: str) -> str:
+    """The same words to the same person, whatever the subject or spacing."""
+    text = " ".join(body.split()).lower()
+    return hashlib.sha256(f"{to.lower()}\n{text}".encode()).hexdigest()
+
+
+def _load_record(now: float) -> list[dict]:
+    try:
+        rows = json.loads(SENT_RECORD_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(rows, list):
+        return []
+    return [r for r in rows if isinstance(r, dict) and now - float(r.get("at") or 0) <= SENT_RECORD_SECONDS]
+
+
+def _recorded_at(to: str, body: str, now: float) -> float | None:
+    fp = _fingerprint(to, body)
+    for row in _load_record(now):
+        if row.get("fp") == fp:
+            return float(row["at"])
+    return None
+
+
+def _record_sent(to: str, body: str, now: float) -> None:
+    """Keep this send on disk (LOG-8). A failure to write never un-sends it."""
+    rows = _load_record(now)
+    rows.append({"fp": _fingerprint(to, body), "at": now})
+    try:
+        SENT_RECORD_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = SENT_RECORD_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(rows), encoding="utf-8")
+        tmp.replace(SENT_RECORD_PATH)
+    except OSError:
+        pass
+
+
 def _claim(key: tuple[str, str, str], now: float) -> None:
     """Reserve this message before sending, so a second identical request that
-    arrives while the first is still going out is refused too."""
+    arrives while the first is still going out is refused too, and refuse one
+    already sent to this person in the last week (LOG-8)."""
     with _recent_lock:
         for old, at in list(_recent.items()):
             if now - at > REPEAT_WINDOW_SECONDS:
                 del _recent[old]
         if key in _recent:
             raise SendEmailError("This exact message was already sent to that address a moment ago.")
+        when = _recorded_at(key[0], key[2], now)
+        if when is not None:
+            stamp = time.strftime("%a %b %-d at %-I:%M %p", time.localtime(when))
+            raise SendEmailError(f"This message was already sent to that address ({stamp}). It was not sent again.")
         _recent[key] = now
 
 
@@ -200,7 +248,8 @@ def send_email(
     if account is None:
         raise SendEmailError("The Spexture mailbox login is not set up on this machine (SPEXTURE_IMAP_* in .env).")
     key = (to.lower(), subject, body)
-    _claim(key, clock())
+    now = clock()
+    _claim(key, now)
     msg = build_message(
         sender=account.user, to=to, subject=subject, body=body, attachments=attachments, in_reply_to=in_reply_to
     )
@@ -221,6 +270,7 @@ def send_email(
     if any(r.lower() == to.lower() for r in refused):
         _release(key)
         raise SendEmailError(f"The mail server refused {to}.")
+    _record_sent(to, body, now)
     del msg["Bcc"]  # the filed copy shows what the recipient got
     result = {
         "from": account.user,

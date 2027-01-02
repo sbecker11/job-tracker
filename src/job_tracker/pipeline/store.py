@@ -8,6 +8,7 @@ last_seen instead of creating a duplicate row.
 from __future__ import annotations
 
 import functools
+import html
 import json
 import re
 import sqlite3
@@ -1935,6 +1936,10 @@ def find_duplicate_inbound(conn: sqlite3.Connection, conversation: JobConversati
 
 
 MARKED_SENT_PREFIX = "status-sent:"
+# Rows the tracker logs from a draft before the real send is seen: "Message
+# sent?" (status-sent:) and a decline letter logged by decline_lead
+# (decline:). Either one and the real Sent copy of it are one message.
+_LOGGED_FROM_DRAFT_PREFIXES = (MARKED_SENT_PREFIX, "decline:")
 _SAME_SEND_WINDOW = timedelta(minutes=5)
 _MARKED_SENT_WINDOW = timedelta(hours=2)
 
@@ -1953,14 +1958,28 @@ def find_duplicate_outbound(conn: sqlite3.Connection, conversation: JobConversat
     return None
 
 
+_COPY_CONTAINED = 0.95
+_COPY_EXTRA_CHARS = 400
+
+
+def _same_send_two_copies(a: str | None, b: str | None) -> bool:
+    shorter, longer = sorted(
+        (_whole_text(html.unescape(a or "")), _whole_text(html.unescape(b or ""))), key=len
+    )
+    if len(shorter) < 40 or len(longer) - len(shorter) > _COPY_EXTRA_CHARS:
+        return False
+    blocks = SequenceMatcher(None, shorter, longer, autojunk=False).get_matching_blocks()
+    return sum(block.size for block in blocks) >= _COPY_CONTAINED * len(shorter)
+
+
 def is_same_sent_message(
     a: tuple[str | None, str | None, str | None], b: tuple[str | None, str | None, str | None]
 ) -> bool:
     """Two (message_id, body, occurred_at) outbound rows are one send: the same
     id and text (synthetic ids can repeat within a second); the same text
     within `_SAME_SEND_WINDOW` (one send copied into two mailboxes); or a
-    "Mark sent" row (`MARKED_SENT_PREFIX` id, draft text) and the Gmail Sent
-    copy of it, whose body contains that draft plus the subject and quoted
+    "Mark sent" or decline-letter row (`_LOGGED_FROM_DRAFT_PREFIXES`, draft
+    text) and the Gmail or Spexture Sent copy of it, whose body contains that draft plus the subject and quoted
     thread. Two different replies quoting one thread are not the same."""
     body, other = _comparable_text(a[1]), _comparable_text(b[1])
     same_text = _whole_text(a[1]) == _whole_text(b[1])
@@ -1972,8 +1991,18 @@ def is_same_sent_message(
     gap = abs(ta - tb)
     if same_text and gap <= _SAME_SEND_WINDOW:
         return True
-    a_marked = (a[0] or "").startswith(MARKED_SENT_PREFIX)
-    b_marked = (b[0] or "").startswith(MARKED_SENT_PREFIX)
+    a_marked_any = (a[0] or "").startswith(_LOGGED_FROM_DRAFT_PREFIXES)
+    b_marked_any = (b[0] or "").startswith(_LOGGED_FROM_DRAFT_PREFIXES)
+    if not a_marked_any and not b_marked_any and gap <= _SAME_SEND_WINDOW:
+        # One send, two mailboxes (LOG-7): the Spexture Sent copy and the
+        # Gmail copy differ in wrapping, HTML entities (&#39;) and Gmail's
+        # leading subject + snippet lines. Same send when the shorter decoded
+        # text sits almost whole inside the longer, and the longer adds no
+        # more than a snippet's worth of text.
+        if _same_send_two_copies(a[1], b[1]):
+            return True
+    a_marked = (a[0] or "").startswith(_LOGGED_FROM_DRAFT_PREFIXES)
+    b_marked = (b[0] or "").startswith(_LOGGED_FROM_DRAFT_PREFIXES)
     if a_marked == b_marked or gap > _MARKED_SENT_WINDOW:
         return False
     draft, sent = (body, other) if a_marked else (other, body)

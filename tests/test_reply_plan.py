@@ -26,7 +26,8 @@ def test_route_order_matches_route_2():
             "recruiterPhone": "212-555-0100",
         }
     )
-    assert _kinds(plan) == ["compose", "thread", "profile", "gmail_thread", "company", "text"]
+    # No gmail_thread route: every email reply goes from Spexture, through the page.
+    assert _kinds(plan) == ["compose", "thread", "profile", "company", "text"]
     assert plan["channel"] == "email"
     assert plan["recipient"]["email"] == "priya.nair@acmestaffing.example"
 

@@ -297,6 +297,39 @@ def _scan_one(
     llm_extract_client=None,
 ) -> dict:
     message = fetch_message(service, message_id)
+    return scan_message(
+        conn,
+        message,
+        message_id,
+        direction=direction,
+        use_llm_fallback=use_llm_fallback,
+        llm_model=llm_model,
+        dry_run=dry_run,
+        output_root=output_root,
+        label_ids=label_ids,
+        llm_extract_client=llm_extract_client,
+        service=service,
+    )
+
+
+def scan_message(
+    conn,
+    message: EmailMessage,
+    message_id: str,
+    *,
+    direction: str,
+    use_llm_fallback: bool,
+    llm_model: str,
+    dry_run: bool,
+    output_root: Path,
+    label_ids: dict[str, str] | None = None,
+    llm_extract_client=None,
+    service=None,
+) -> dict:
+    """Match one already-fetched message to a lead and log it. Shared by the
+    Gmail scan above and `scan_spexture_sent` (the Spexture mailbox's Sent
+    folder over IMAP). `service` is the Gmail API client and is only used for
+    Gmail labeling, which needs `label_ids` too; IMAP callers pass neither."""
     if direction == "outbound" and is_self_forward(message.from_address, message.subject):
         # A posting Shawn forwarded to himself is not a reply (ING-1c);
         # triage_recruiter_inbox makes it a lead.

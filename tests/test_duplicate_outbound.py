@@ -60,3 +60,48 @@ def test_two_different_replies_minutes_apart_are_both_logged(tmp_path: Path):
     add_job_conversation(conn, _outbound("a1", "I confirm the rate. Attached is the RTR. > quoted thread", "2026-08-12T17:18:21+00:00"))
     add_job_conversation(conn, _outbound("a2", "Who is the client for this role? > quoted thread", "2026-08-12T17:28:54+00:00"))
     assert len(_rows(conn)) == 2
+
+
+SPEXTURE_COPY = (
+    "RE: Artech Software Engineer\r\nHi Priyanshu,\r\n\r\nThanks for reaching out on the Software Engineer role, "
+    "it's a good fit.\r\n\r\nBest, Shawn\r\nshawn.becker@spexture.com"
+)
+GMAIL_COPY = (
+    "RE: Artech Software Engineer Hi Priyanshu, Thanks for reaching out on the Software Engineer role, it&#39;s a "
+    "good...\nRE: Artech Software Engineer\nHi Priyanshu,\n\nThanks for reaching out on the Software Engineer role, "
+    "it&#39;s a good fit.\n\nBest, Shawn\nshawn.becker@spexture.com"
+)
+
+
+def test_spexture_sent_copy_and_gmail_bcc_copy_are_one_send(tmp_path: Path):
+    conn = _conn(tmp_path)
+    first = add_job_conversation(conn, _outbound("1a2d2db4211a8c6a", GMAIL_COPY, "2027-01-01T20:05:14+00:00"))
+    second = add_job_conversation(
+        conn, _outbound("imap:<1.2@spexture.com>", SPEXTURE_COPY, "2027-01-01T20:05:10+00:00")
+    )
+    assert second == first and len(_rows(conn)) == 1
+
+
+def test_two_copies_far_apart_in_time_are_both_logged(tmp_path: Path):
+    conn = _conn(tmp_path)
+    add_job_conversation(conn, _outbound("1a2d2db4211a8c6a", GMAIL_COPY, "2027-01-01T20:05:14+00:00"))
+    add_job_conversation(conn, _outbound("imap:<1.2@spexture.com>", SPEXTURE_COPY, "2027-01-01T21:05:10+00:00"))
+    assert len(_rows(conn)) == 2
+
+
+def test_a_longer_follow_up_quoting_the_first_reply_is_logged(tmp_path: Path):
+    conn = _conn(tmp_path)
+    add_job_conversation(conn, _outbound("imap:<1.2@spexture.com>", SPEXTURE_COPY, "2027-01-01T20:05:10+00:00"))
+    follow_up = "One more thing: " + "I can also share two project write-ups and references. " * 10 + SPEXTURE_COPY
+    add_job_conversation(conn, _outbound("imap:<1.3@spexture.com>", follow_up, "2027-01-01T20:07:00+00:00"))
+    assert len(_rows(conn)) == 2
+
+
+def test_decline_letter_row_and_its_sent_copy_are_one_send(tmp_path: Path):
+    conn = _conn(tmp_path)
+    letter = "Hi Priyanshu,\n\nThanks for thinking of me. Go is central here, so I'll step aside.\n\nBest,\nShawn"
+    first = add_job_conversation(conn, _outbound(f"decline:{KEY}:2027-01-01T21:15:01+00:00", letter, "2027-01-01T21:15:01+00:00"))
+    copy = "RE: Software Engineer position\r\n" + letter.replace("\n", "\r\n") + "\r\n\r\nOn Dec 26, Priyanshu wrote:\r\n> ..."
+    second = add_job_conversation(conn, _outbound("imap:<9@spexture.com>", copy, "2027-01-01T21:12:40+00:00"))
+    assert second == first and len(_rows(conn)) == 1
+    assert _rows(conn)[0]["message_id"].startswith("decline:")

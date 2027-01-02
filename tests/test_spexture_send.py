@@ -6,6 +6,7 @@ they were given.
 
 from __future__ import annotations
 
+import json
 import smtplib
 import sqlite3
 from pathlib import Path
@@ -131,15 +132,53 @@ def test_refuses_a_message_that_should_not_go(kw, error):
     assert FakeSmtp.made == []
 
 
-def test_refuses_the_same_message_twice_in_a_row_but_not_later():
-    clock = iter([1000.0, 1010.0, 1000.0 + ss.REPEAT_WINDOW_SECONDS + 1])
+def test_refuses_the_same_message_for_a_week_but_not_later():
+    start = 1000.0
+    clock = iter([start, start + 10, start + ss.REPEAT_WINDOW_SECONDS + 1, start + ss.SENT_RECORD_SECONDS + 1])
     _send(clock=lambda: next(clock))
 
-    with pytest.raises(ss.SendEmailError, match="already sent"):
+    with pytest.raises(ss.SendEmailError, match="a moment ago"):
+        _send(clock=lambda: next(clock))
+    # LOG-8: past the two minutes, the record on disk still refuses it.
+    with pytest.raises(ss.SendEmailError, match="already sent to that address \\("):
         _send(clock=lambda: next(clock))
     _send(clock=lambda: next(clock))
 
     assert len(FakeSmtp.made) == 2
+
+
+def test_the_record_survives_a_restart_and_ignores_subject_and_spacing():
+    _send()
+    ss._recent.clear()  # the page's server restarted: nothing in memory
+    spaced = "  " + BODY.replace(" ", "   ") + "\n"
+    with pytest.raises(ss.SendEmailError, match="It was not sent again"):
+        ss.send_email(TO.upper(), "A different subject", spaced, account=ACCOUNT, smtp=FakeSmtp, connect=lambda a: FakeImap())
+    assert len(FakeSmtp.made) == 1
+    # A different message to the same person still goes.
+    ss.send_email(TO, "Re: Data Engineer", BODY + " One more thing.", account=ACCOUNT, smtp=FakeSmtp, connect=lambda a: FakeImap())
+    assert len(FakeSmtp.made) == 2
+
+
+def test_a_failed_send_is_not_recorded_and_a_bad_record_file_is_ignored():
+    FakeSmtp.fail = smtplib.SMTPDataError(550, b"rejected")
+    with pytest.raises(ss.SendEmailError, match="did not accept"):
+        _send()
+    assert not ss.SENT_RECORD_PATH.exists()
+
+    FakeSmtp.fail = None
+    ss.SENT_RECORD_PATH.write_text("not json", encoding="utf-8")
+    _send()
+    rows = json.loads(ss.SENT_RECORD_PATH.read_text(encoding="utf-8"))
+    assert len(rows) == 1 and set(rows[0]) == {"fp", "at"}
+    ss.SENT_RECORD_PATH.write_text('{"a": 1}', encoding="utf-8")
+    assert ss._load_record(0.0) == []
+
+
+def test_a_record_that_cannot_be_written_does_not_stop_the_send(monkeypatch):
+    monkeypatch.setattr(ss, "SENT_RECORD_PATH", ss.SENT_RECORD_PATH.parent / "missing-dir-file" / "x" / "r.json")
+    monkeypatch.setattr(Path, "mkdir", lambda *a, **k: (_ for _ in ()).throw(OSError("read-only")))
+    result, _ = _send()
+    assert result["to"] == TO
 
 
 def test_a_missing_mailbox_login_is_explained(monkeypatch):

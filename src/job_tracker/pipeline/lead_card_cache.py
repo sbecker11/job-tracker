@@ -248,8 +248,10 @@ def build_one_lead_card(conn, job_key: str, *, now: datetime | None = None) -> d
     item["nextAction"] = next_action
     item["actionHint"] = next_action
     from job_tracker.pipeline.llm_reply import apply_llm_drafts
+    from job_tracker.pipeline.reply_quote import attach_reply_quote
 
     apply_llm_drafts([item], conn)
+    attach_reply_quote(item, conn)
     return item
 
 

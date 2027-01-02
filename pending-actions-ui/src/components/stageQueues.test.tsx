@@ -146,32 +146,32 @@ describe('ClarifyQueue', () => {
     expect(host.querySelector('pre.draft')?.textContent).toBe('Hi there.')
   })
 
-  it('links to the thread and to Gmail when it has them', async () => {
+  it('links to the thread and opens the Gmail copy to read it', async () => {
     const { host } = await mount(
       <ClarifyQueue items={[clarifyItem({ threadUrl: THREAD_URL, gmailUrl: GMAIL_URL })]} />,
     )
     const thread = button(host, 'Open thread') as HTMLAnchorElement
     expect(thread.getAttribute('href')).toBe(THREAD_URL)
     expect(thread.target).toBe('_blank')
-    const gmail = button(host, 'Reply in Gmail') as HTMLAnchorElement
+    const gmail = button(host, 'Open in Gmail') as HTMLAnchorElement
     expect(gmail.tagName).toBe('A')
     expect(gmail.getAttribute('href')).toBe(GMAIL_URL)
     // The channel badge opens the same Gmail copy.
     expect(host.querySelector('a.channel-badge')?.getAttribute('href')).toBe(GMAIL_URL)
   })
 
-  it('greys out Reply in Gmail when there is neither a Gmail link nor a thread', async () => {
+  it('greys out Open in Gmail when there is neither a Gmail link nor a thread', async () => {
     const { host } = await mount(<ClarifyQueue items={[clarifyItem()]} />)
-    const disabled = button(host, 'Reply in Gmail')
+    const disabled = button(host, 'Open in Gmail')
     expect(disabled.tagName).toBe('SPAN')
     expect(disabled.className).toBe('btn disabled')
     expect(findButton(host, 'Open thread')).toBeUndefined()
   })
 
-  it('leaves Reply in Gmail out when only the thread link exists', async () => {
+  it('leaves Open in Gmail out when only the thread link exists', async () => {
     const { host } = await mount(<ClarifyQueue items={[clarifyItem({ threadUrl: THREAD_URL })]} />)
     expect(findButton(host, 'Open thread')).toBeDefined()
-    expect(findButton(host, 'Reply in Gmail')).toBeUndefined()
+    expect(findButton(host, 'Open in Gmail')).toBeUndefined()
   })
 
   it('builds the dismiss link from the lead key, or from the message for an unmatched pitch', async () => {

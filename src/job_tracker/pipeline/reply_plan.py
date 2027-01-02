@@ -73,11 +73,11 @@ def _first_phone(phone: str) -> str:
 
 def reply_plan(item: dict) -> dict:
     """Channel, recipient and ordered routes for one card. Route kinds:
-    compose (Gmail compose to a real recruiter email), thread (LinkedIn or email
-    thread link), profile (LinkedIn profile), notification (LinkedIn's
-    notification email, only when nothing else reaches them), gmail_thread
-    (the recruiter's own email thread), company (company inbox, only when no
-    recruiter owns the lead), text / call (phone)."""
+    compose (email to a real recruiter address, sent by the page from
+    shawn.becker@spexture.com), thread (LinkedIn or email thread link),
+    profile (LinkedIn profile), notification (LinkedIn's notification email,
+    only when nothing else reaches them), company (company inbox, only when no
+    recruiter owns the lead, also sent by the page), text / call (phone)."""
     body = item.get("messageBody") or ""
     sig_email, sig_phone, sig_profile = _signoff_details(body)
 
@@ -109,8 +109,9 @@ def reply_plan(item: dict) -> dict:
         routes.append({"kind": "profile", "channel": "linkedin", "to": profile})
     if gmail_url and linkedin_only and not routes:
         routes.append({"kind": "notification", "channel": "linkedin", "to": gmail_url})
-    if gmail_url and not linkedin_only:
-        routes.append({"kind": "gmail_thread", "channel": "email", "to": gmail_url})
+    # No "reply in the Gmail thread" route (2027-01-01, Shawn): a reply
+    # written there would go out from a Gmail account. Every email reply goes
+    # from shawn.becker@spexture.com, through the page (ROUTE-9).
     company_email = (item.get("companyEmail") or "").strip()
     if company_email and not item.get("hasRecruiter"):
         routes.append(

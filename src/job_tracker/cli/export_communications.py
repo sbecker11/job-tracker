@@ -380,6 +380,34 @@ def clean_body_for_history(body: str, *, summary: str = "", direction: str = "")
     return text.strip()
 
 
+def clean_body_for_quote(body: str, *, summary: str = "") -> str:
+    """The recruiter's message as a reply should quote it (REQUIREMENTS DRAFT-12).
+
+    Same noise removal as `clean_body_for_history` (HTML and mailto wrapping,
+    LinkedIn chrome, Gmail's snippet line, tracking links, invisible padding),
+    but the earlier thread, their footer and their signature stay: a reply
+    quotes the whole message.
+    """
+    text = (body or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = html.unescape(text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"))
+    text = _MAILTO_RE.sub("", text)
+    text = _WRAPPED_URL_RE.sub(r"\1", text)
+    text = _strip_linkedin_notification_chrome(text)
+    folded_summary = (summary or "").strip()
+    if folded_summary and text.startswith(folded_summary):
+        text = text[len(folded_summary) :].lstrip("\n")
+    first, rest = (text.split("\n", 1) + [""])[:2]
+    if folded_summary and first.strip() == folded_summary:
+        text = rest.lstrip("\n")
+    text = _drop_duplicate_snippet(text)
+    text = _HTML_TAG_RE.sub("", text)
+    text = _INVISIBLE_RE.sub("", text)
+    text = _divert_tracking(text)
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
 def _body_fingerprint(text: str) -> str:
     collapsed = re.sub(r"\s+", " ", text or "").strip().lower()
     return collapsed[:800]

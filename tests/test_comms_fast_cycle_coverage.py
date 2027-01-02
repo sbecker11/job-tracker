@@ -177,6 +177,7 @@ def test_failed_steps_are_named_and_the_rest_still_run(cycle, monkeypatch, tmp_p
     assert errors == ["scan recruiting exited 2", "render pending-actions exited 124"]
     assert scripts == [
         "scan_communications.py",
+        "scan_spexture_sent.py",
         "triage_recruiter_inbox.py",
         "triage_imap_inbox.py",
         "triage_imap_inbox.py",

@@ -193,7 +193,8 @@ def test_workflow_email_unmatched_lands_in_clarify(tmp_path: Path):
     assert hit["channel"] == "email"
     assert "W2" in hit["draftReply"] or "1099" in hit["draftReply"]
     assert hit["nextAction"].startswith("YOUR ACTION:")
-    assert "Gmail" in hit["nextAction"]
+    assert "Gmail" not in hit["nextAction"]
+    assert "from shawn.becker@spexture.com" in hit["nextAction"]
     assert hit["replyPlan"]["channel"] == "email"
     for stage in ("clarify", "sendResume", "waitSchedule"):
         assert all("replyPlan" in i for i in workflow["stages"][stage])

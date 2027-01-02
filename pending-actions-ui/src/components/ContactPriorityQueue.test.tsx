@@ -1318,11 +1318,12 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
     expect(onReplyRecorded).toHaveBeenCalledTimes(1)
   })
 
-  it('turns Send message on after the copy, pointing at the LinkedIn conversation', async () => {
+  it('offers Send message at once, pointing at the LinkedIn conversation', async () => {
     const { host } = await show(unmatched())
     await click(primary(host))
     const steps = detail(rows(host)[0])!
-    expect(button(steps, 'Send message').tagName).toBe('SPAN')
+    // On from the start: Send message checks and copies the message itself.
+    expect(button(steps, 'Send message').tagName).toBe('A')
 
     await copyMessage(steps)
     const sendLink = button(steps, 'Send message')
@@ -1490,7 +1491,6 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
   })
 
   it('lists the other ways to send under the main one, copying first for the ones that cannot be filled in', async () => {
-    const gmailThread = 'https://mail.google.com/mail/u/1/#inbox/abc123'
     const plan = replyPlan({
       recipient: recipient({ email: 'pat@acme.example', threadUrl: THREAD_URL, phone: '801-555-0142' }),
       subject: 'RE: Contract role',
@@ -1498,7 +1498,6 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
         { kind: 'compose', channel: 'email', to: 'pat@acme.example' },
         { kind: 'thread', channel: 'linkedin', to: THREAD_URL, linkedin: true },
         { kind: 'text', channel: 'other', to: '801-555-0142' },
-        { kind: 'gmail_thread', channel: 'email', to: gmailThread },
       ],
     })
     const { host } = await show(unmatched({ replyPlan: plan }))
@@ -1506,8 +1505,9 @@ describe('ContactPriorityQueue steps for an unmatched pitch', () => {
     const steps = detail(rows(host)[0])!
     const others = [...steps.querySelectorAll<HTMLAnchorElement>('.secondary-actions a[target="_blank"]')]
     // The text route sends and logs by itself, so it is not offered here.
-    expect(others.map((a) => a.textContent)).toEqual(['Reply on LinkedIn — Paste into the thread.', 'Reply in Gmail'])
-    expect(others.map(href)).toEqual([THREAD_URL, gmailThread])
+    // No Gmail route: email replies only go from Spexture, through the page.
+    expect(others.map((a) => a.textContent)).toEqual(['Reply on LinkedIn — Paste into the thread.'])
+    expect(others.map(href)).toEqual([THREAD_URL])
     expect(others[0].title).toBe(
       'Click "Reply on LinkedIn". The thread opens and the message is copied. Paste it and press Send.',
     )

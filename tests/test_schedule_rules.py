@@ -56,6 +56,7 @@ def test_sys2_fast_tick_intake_steps_are_offline(fast_cycle, monkeypatch, tmp_pa
     assert [_script(c) for c in calls] == [
         "run_classifier.py",
         "scan_communications.py",
+        "scan_spexture_sent.py",
         "triage_recruiter_inbox.py",
         "triage_imap_inbox.py",
         "triage_imap_inbox.py",
